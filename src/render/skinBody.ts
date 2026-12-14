@@ -8,6 +8,7 @@
 // body's movement and flap in the wind of riding.
 import * as THREE from 'three';
 import { J, REGIONS, meshSkin, type Region, type SkinData, type SkinJob } from './skinMesh';
+import { cloudify } from './atmosphere';
 
 export { J, REGIONS };
 
@@ -172,5 +173,6 @@ export function bodyMaterial(src: THREE.Material, u: ClothU, flutter: number): T
       );
   };
   m.customProgramCacheKey = () => 'skinbody' + flutter;
+  cloudify(m);
   return m;
 }

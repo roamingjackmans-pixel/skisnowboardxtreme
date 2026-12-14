@@ -26,6 +26,49 @@ export function installHeightFog(): void {
   );
 }
 
+/**
+ * Cloud shadows: soft patches of shade drifting across the snow, the trees and the riders as clouds pass in front of
+ * the sun. Patched into three's sun-light code for every lit material; a material takes part once it has CLOUD's
+ * uniform (cloudify), and without it the sun is unchanged. xy: how far the clouds have drifted (m), z: 1 / their size,
+ * w: how dark their shade is (0 = none).
+ */
+export const CLOUD = { uCloud: { value: new THREE.Vector4(0, 0, 1 / 90, 0) } };
+let cloudPatched = false;
+export function installCloudShadows(): void {
+  if (cloudPatched) return;
+  cloudPatched = true;
+  const C = THREE.ShaderChunk;
+  const lightInfo = 'light.color = directionalLight.color;\n\t\tlight.direction = directionalLight.direction;';
+  if (!C.lights_pars_begin.includes(lightInfo) || !C.project_vertex.includes('gl_Position = projectionMatrix * mvPosition;')) return;
+  C.common += '\nvarying vec2 vCloudW;\n';
+  // where on the ground this point is (the view-space offset turned back into the world)
+  C.project_vertex = C.project_vertex.replace('gl_Position = projectionMatrix * mvPosition;', 'gl_Position = projectionMatrix * mvPosition;\nvCloudW = cameraPosition.xz + ( transpose( mat3( viewMatrix ) ) * mvPosition.xyz ).xz;');
+  C.lights_pars_begin =
+    `uniform vec4 uCloud;
+    float cloudHash( vec2 p ) { p = fract( p * vec2( 123.34, 456.21 ) ); p += dot( p, p + 45.32 ); return fract( p.x * p.y ); }
+    float cloudNoise( vec2 p ) {
+      vec2 i = floor( p ); vec2 f = fract( p ); vec2 u = f * f * ( 3.0 - 2.0 * f );
+      return mix( mix( cloudHash( i ), cloudHash( i + vec2( 1.0, 0.0 ) ), u.x ), mix( cloudHash( i + vec2( 0.0, 1.0 ) ), cloudHash( i + vec2( 1.0, 1.0 ) ), u.x ), u.y );
+    }
+    float cloudShade() {
+      if ( uCloud.w <= 0.0 ) return 1.0;
+      vec2 p = ( vCloudW + uCloud.xy ) * uCloud.z;
+      float n = cloudNoise( p ) * 0.55 + cloudNoise( p * 2.07 + 3.1 ) * 0.3 + cloudNoise( p * 4.3 + 7.7 ) * 0.15;
+      return 1.0 - smoothstep( 0.46, 0.58, n ) * uCloud.w;
+    }
+    ` + C.lights_pars_begin.replace(lightInfo, 'light.color = directionalLight.color * cloudShade();\n\t\tlight.direction = directionalLight.direction;');
+}
+/** let a material take part in the cloud shadows (safe to call more than once) */
+export function cloudify(m: THREE.Material): void {
+  if (m.userData.cloud) return;
+  m.userData.cloud = true;
+  const prev = m.onBeforeCompile;
+  m.onBeforeCompile = function (sh, r) {
+    prev.call(this, sh, r);
+    sh.uniforms.uCloud = CLOUD.uCloud;
+  };
+}
+
 const SNOWY = new Set(['pines', 'ice']);
 
 /** the course's look at the chosen time of day (only the snow courses change; the themed ones keep their own sky) */
@@ -137,7 +180,11 @@ export function skyMaterial(th: Theme): THREE.ShaderMaterial {
         }
         // haze: the band just over the horizon fades into the fog's colour, so the far snow meets the sky softly
         c = mix(c, haze, pow(1.0 - clamp(d.y * 3.0 + 0.12, 0.0, 1.0), 2.2) * 0.8);
-        c += sunCol * (pow(s, 6.0) * 0.18 + pow(s, 48.0) * 0.45 + pow(s, 600.0) * 2.5) * glow;
+        // round the sun the sky pales towards white (light scattered by haze), with a bright core; mixing the sun's
+        // warm colour straight into the blue would turn it violet
+        vec3 white = mix(haze, sunCol, 0.35) * 1.25;
+        c = mix(c, white, clamp(pow(s, 8.0) * 0.55 * glow + pow(s, 64.0) * 0.5 * glow, 0.0, 1.0));
+        c += sunCol * pow(s, 600.0) * 2.5 * glow;
         gl_FragColor = vec4(c, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>

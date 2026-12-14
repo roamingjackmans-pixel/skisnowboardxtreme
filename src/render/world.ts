@@ -860,7 +860,8 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
   skyGroup.add(sky);
   // sun or moon
   const sunDir = new THREE.Vector3(...theme.sunDir).normalize();
-  const sun = new THREE.Mesh(new THREE.CircleGeometry(70, 20), new THREE.MeshBasicMaterial({ color: theme.sun, fog: false, depthWrite: false }));
+  // (brighter than white, as the sun is: after the tone curve it is a white-hot disc inside its glow)
+  const sun = new THREE.Mesh(new THREE.CircleGeometry(70, 20), new THREE.MeshBasicMaterial({ color: new THREE.Color(theme.sun).multiplyScalar(theme.stars ? 1 : 5), fog: false, depthWrite: false }));
   sun.position.copy(sunDir).multiplyScalar(1500);
   sun.lookAt(0, 0, 0);
   skyGroup.add(sun);

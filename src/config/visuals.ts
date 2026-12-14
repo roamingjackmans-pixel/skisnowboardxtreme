@@ -62,7 +62,8 @@ export const visuals = {
   /** how much the sky itself lights and reflects in everything (image-based light) */
   skyLight: 0.45,
   /** sun direction and tint: the course's own, or a time of day (snow courses only) */
-  timeOfDay: 'course' as TimeOfDay,
+  // (?tod=morning|noon|sunset picks one for a test run)
+  timeOfDay: ((typeof location !== 'undefined' && new URLSearchParams(location.search).get('tod')) || 'course') as TimeOfDay,
 
   // ---------------------------------------------------------------- atmosphere
   /** distance fog: 1 = the course's own; higher = thicker haze */
@@ -71,6 +72,11 @@ export const visuals = {
   heightFog: 0.6,
   /** the glow round the sun in the sky */
   sunGlow: 1,
+  /** how dark the shade of a passing cloud is on the snow (0 = no cloud shadows), and how fast they drift (m/s) */
+  cloudShadow: 0.62,
+  cloudDrift: 7,
+  /** light shafts from the sun through trees and over ridges (Medium and High) */
+  shafts: { on: true, density: 0.96, decay: 0.92, weight: 0.4, exposure: 0.55 },
 
   // ---------------------------------------------------------------- post-processing (Medium and High)
   bloom: { on: true, strength: 0.38, threshold: 1.05, smoothing: 0.3, radius: 0.65 },

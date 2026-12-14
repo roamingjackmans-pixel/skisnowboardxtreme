@@ -22,7 +22,7 @@ uses the GPU's MSAA. On a weaker GPU the full-resolution AO on High costs more.)
 | | High | Low |
 |---|---|---|
 | World (snow, trees, rocks, mountains, sky) | 150–225 ms | 135 ms |
-| Six rider bodies (meshed and skinned once per build and outfit, then cached) | about 1.1 s | about 0.4 s |
+| Six rider bodies, on the main thread (meshed in background workers since; cached per build and outfit) | 12 ms | 17 ms |
 
 ## What it draws (Low, Sunpeak, scene before culling)
 About 0.8 M triangles: snow 0.2 M, near trees 0.18 M, far trees 0.06 M, riders 0.08 M, rocks 0.06 M, the rest props.

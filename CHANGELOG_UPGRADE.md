@@ -38,7 +38,12 @@ file in `src/game`, `src/net` or `src/data` changed, and the 178 tests pass.
    - **Fence**: a see-through knotted race net that sags between thin poles.
 8. **Sound**: groomed snow hisses and chatters at speed, powder is a softer rush, harder landings thud, and **M**
    mutes.
-9. **Performance**: lighter trees, rocks and riders on Low; no per-frame list for power glows; adaptive resolution
+9. **Light**: soft cloud shadows drift across the snow, trees, rocks and riders (every preset, not at night), and
+   light shafts stream from the sun past trees and ridges, with a white-hot sun disc (Medium and High). Knobs:
+   `cloudShadow`, `cloudDrift`, `shafts` in `visuals.ts`; `?tod=morning|noon|sunset` tries a time of day.
+10. **No start-of-race pause**: rider bodies are meshed in background workers, several at once, while the course
+   loads; the simple body stands in for the moment it takes.
+11. **Performance**: lighter trees, rocks and riders on Low; no per-frame list for power glows; adaptive resolution
    that ignores load stalls. Numbers are in `docs/PERF.md`.
 
 ## Decisions

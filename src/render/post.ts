@@ -3,7 +3,7 @@
 // Every strength comes from config/visuals.ts and is read each frame, so the dev panel changes it live.
 // Loaded on demand: Low never downloads it.
 import * as THREE from 'three';
-import { BlendFunction, BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, RenderPass, SMAAEffect, SMAAPreset, ToneMappingEffect, ToneMappingMode, VignetteEffect } from 'postprocessing';
+import { BlendFunction, BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, GodRaysEffect, KernelSize, RenderPass, SMAAEffect, SMAAPreset, ToneMappingEffect, ToneMappingMode, VignetteEffect } from 'postprocessing';
 import { N8AOPostPass } from 'n8ao';
 import { visuals, type QualityPreset } from '../config/visuals';
 
@@ -76,9 +76,11 @@ export class PostFX {
   private blurPass: EffectPass | null = null;
   private smaaPass: EffectPass | null = null;
   private render: RenderPass;
+  private rays: GodRaysEffect | null = null;
   readonly key: string;
 
-  constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, p: QualityPreset) {
+  /** `sun`: a disc where the sun is, which the light shafts stream from (past trees, riders and ridges) */
+  constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, p: QualityPreset, sun?: THREE.Mesh) {
     this.key = PostFX.keyOf(p);
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
     this.composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: p.msaa });
@@ -100,6 +102,12 @@ export class PostFX {
       this.blurPass = new EffectPass(camera, this.blur);
       this.composer.addPass(this.blurPass);
     }
+    // light shafts: the sun's light streaking out past whatever stands in front of it (half resolution, blurred)
+    if (sun) {
+      const s = visuals.shafts;
+      this.rays = new GodRaysEffect(camera, sun, { samples: 48, density: s.density, decay: s.decay, weight: s.weight, exposure: s.exposure, clampMax: 1, resolutionScale: 0.5, kernelSize: KernelSize.SMALL, blur: true, blendFunction: BlendFunction.ADD });
+      this.composer.addPass(new EffectPass(camera, this.rays));
+    }
     this.bloom = new BloomEffect({ mipmapBlur: true, intensity: visuals.bloom.strength, luminanceThreshold: visuals.bloom.threshold, luminanceSmoothing: visuals.bloom.smoothing, radius: visuals.bloom.radius });
     const tone = new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC });
     this.vignette = new VignetteEffect({ offset: visuals.vignette.offset, darkness: visuals.vignette.darkness, blendFunction: BlendFunction.NORMAL });
@@ -108,6 +116,18 @@ export class PostFX {
       this.smaaPass = new EffectPass(camera, new SMAAEffect({ preset: SMAAPreset.HIGH }));
       this.composer.addPass(this.smaaPass);
     }
+  }
+
+  /** light shafts on or off (no sun to stream from at night), and their strength from the settings */
+  setShafts(on: boolean): void {
+    if (!this.rays) return;
+    const s = visuals.shafts;
+    const m = this.rays.godRaysMaterial;
+    m.density = s.density;
+    m.decay = s.decay;
+    m.weight = s.weight;
+    m.exposure = s.exposure;
+    this.rays.blendMode.opacity.value = on && s.on ? 1 : 0;
   }
 
   static keyOf(p: QualityPreset): string {

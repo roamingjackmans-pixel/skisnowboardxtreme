@@ -23,6 +23,14 @@ export function devPanel(setQuality: (q: Quality) => void, refreshLights: () => 
   a.add(V, 'fog', 0.3, 3, 0.05).name('fog thickness').onChange(refreshLights);
   a.add(V, 'heightFog', 0, 2, 0.05).name('valley haze');
   a.add(V, 'sunGlow', 0, 3, 0.05).name('sun glow');
+  a.add(V, 'cloudShadow', 0, 1, 0.01).name('cloud shadows');
+  a.add(V, 'cloudDrift', 0, 40, 0.5).name('cloud drift m/s');
+  const sh = a.addFolder('Light shafts');
+  sh.add(V.shafts, 'on');
+  sh.add(V.shafts, 'density', 0.5, 1, 0.01);
+  sh.add(V.shafts, 'decay', 0.7, 1, 0.01);
+  sh.add(V.shafts, 'weight', 0, 1, 0.01);
+  sh.add(V.shafts, 'exposure', 0, 1.5, 0.01);
   const p = gui.addFolder('Post-processing');
   p.add(V.bloom, 'on').name('bloom');
   p.add(V.bloom, 'strength', 0, 3, 0.01).name('bloom strength');

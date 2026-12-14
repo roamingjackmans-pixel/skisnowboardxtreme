@@ -10,13 +10,14 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { avalancheLook, beastLook, boostColor, cometLook, mineLook, paradeLook, shieldColor, snowballLook, type Beast } from './cosmetics';
 import { applyQuality, visuals, type Quality } from '../config/visuals';
 import type { PostFX } from './post';
-import { installHeightFog, skyEnvironment, themeAtTime } from './atmosphere';
+import { CLOUD, cloudify, installCloudShadows, installHeightFog, skyEnvironment, themeAtTime } from './atmosphere';
 import type { Theme } from '../data/courses';
 import { Puffs, Streaks, Trails } from './fx';
 import { SNOW_U } from './world';
 
 // valley haze in every material's fog (before any shader compiles)
 installHeightFog();
+installCloudShadows();
 
 const tmp = { x: 0, y: 0, z: 0 };
 const tmp2 = { x: 0, y: 0, z: 0 };
@@ -278,6 +279,8 @@ export class View {
 
   /** load, rebuild or drop the post-processing chain to match the preset */
   private postWant = '';
+  /** the sun's disc, far off along the sun's direction: what the light shafts stream from */
+  private sunDisc = new THREE.Mesh(new THREE.SphereGeometry(55, 16, 8), new THREE.MeshBasicMaterial({ color: 0xfff2d8, transparent: true, depthWrite: false, fog: false, toneMapped: false }));
   private syncPost(): void {
     const p = visuals.preset;
     if (!p.post) {
@@ -291,7 +294,8 @@ export class View {
       if (!visuals.preset.post || key === this.postWant) return;
       this.postWant = key;
       this.post?.dispose();
-      this.post = new PostFX(this.renderer, this.scene, this.camera, visuals.preset);
+      // (the disc is not in the scene: the shafts' own pass draws it, and the sky already shows the sun)
+      this.post = new PostFX(this.renderer, this.scene, this.camera, visuals.preset, this.sunDisc);
       this.post.setSize(window.innerWidth, window.innerHeight);
     });
   }
@@ -378,6 +382,7 @@ export class View {
 
   /** how long building the last course took (ms): the world, and the riders */
   loadMs = { world: 0, riders: 0 };
+  private cloudsOn = false;
   load(sim: Sim, followIdx: number, names: boolean): void {
     const tl0 = performance.now();
     this.clear();
@@ -425,6 +430,13 @@ export class View {
       this.riders.push({ model, shadow, bubble, aura, ring, uberShown: null, tag, key: `${r.riderId}:${r.outfit}:${r.gear}`, ride: { pitch: 0, bank: 0, first: true, wasOn: true, wasCrash: false, lastVy: 0 } });
     }
     this.loadMs.riders = performance.now() - tl1;
+    // cloud shadows on everything lit by the sun (not at night, not where the sky has no clouds)
+    this.scene.traverse((o) => {
+      const m = (o as THREE.Mesh).material;
+      if (!m) return;
+      for (const x of Array.isArray(m) ? m : [m]) if ((x as THREE.MeshStandardMaterial).isMeshStandardMaterial || (x as THREE.MeshLambertMaterial).isMeshLambertMaterial) cloudify(x);
+    });
+    this.cloudsOn = !this.theme.stars;
     // falling snow (or embers) around the camera
     this.trails.load(sim.riders.map((r) => r.rider.discipline === 'ski'), th.snowShade, th.snow);
     this.puffs.tint(th.snow, th.snowShade);
@@ -508,6 +520,13 @@ export class View {
     dt *= this.slowK;
     this.t += dt;
     SNOW_U.uSparkleK.value = visuals.sparkle;
+    // the clouds' shadows drift downwind
+    {
+      const c = CLOUD.uCloud.value;
+      c.x += dt * visuals.cloudDrift;
+      c.y += dt * visuals.cloudDrift * 0.4;
+      c.w = this.cloudsOn && this.sim && !this.showroom ? visuals.cloudShadow : 0;
+    }
     // the wind on everyone's clothes: the speed of the rider the camera is on (a breeze in the Locker)
     CLOTH.uClothT.value = this.t;
     const fr0 = this.sim && !this.showroom ? this.sim.riders[this.follow] : null;
@@ -828,6 +847,15 @@ export class View {
     this.renderer.toneMappingExposure = visuals.exposure;
     if (this.post) {
       const r = this.sim && !this.showroom ? this.sim.riders[this.follow] : null;
+      // the shafts come from the sun's place in the sky (none at night, none in the Locker)
+      const th = this.theme;
+      const shafts = !!th && !!this.sim && !this.showroom && !th.stars;
+      this.sunDisc.visible = shafts;
+      if (shafts) {
+        this.sunDisc.position.copy(this.camera.position).addScaledVector(V.set(...th.sunDir).normalize(), 1400);
+        (this.sunDisc.material as THREE.MeshBasicMaterial).color.set(th.sun).multiplyScalar(6);
+      }
+      this.post.setShafts(shafts);
       this.post.draw(dt, r && !this.attract ? r.v : 0, this.impact);
     } else this.renderer.render(this.scene, this.camera);
     this.drawMs = performance.now() - t0;
