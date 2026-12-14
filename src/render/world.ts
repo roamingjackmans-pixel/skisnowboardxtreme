@@ -281,66 +281,86 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
   }
 
   // ---------------------------------------------------------------- ramps (all in one mesh)
-  const rampSnow = new THREE.Color(theme.snow).lerp(new THREE.Color(theme.accent2), 0.12);
+  // Kickers shaped from snow, as a park crew builds them: the riding surface is exactly the physics' ramp, groomed;
+  // its sides fall away in rounded snow shoulders and the back drops steeply to the slope behind; a dyed line marks
+  // the lip. Drawn with the course's own snow, so they belong to it.
   {
     const pos: number[] = [];
     const col: number[] = [];
+    const uv: number[] = [];
+    const trk: number[] = [];
+    const rk: number[] = [];
     const idx: number[] = [];
     const flags: THREE.Matrix4[] = [];
+    const white = new THREE.Color(theme.snow);
     for (const rp of T.ramps) {
-      const ns = 10;
-      const nx = rp.big ? 8 : 3;
       const lip = new THREE.Color(rp.big ? theme.accent : theme.accent2);
-      let base = pos.length / 3;
-      for (let a = 0; a <= ns; a++) {
-        const s = rp.s0 + (rp.len * a) / ns - (a === ns ? 0.001 : 0);
+      const nx = rp.big ? 12 : 6;
+      const sEnd = rp.s0 + rp.len - 0.001;
+      const hEnd = T.groundY(sEnd, (rp.x0 + rp.x1) / 2) - T.baseY(sEnd, (rp.x0 + rp.x1) / 2);
+      const back = Math.max(1.2, hEnd * 0.9);
+      // along: up the ramp (finer near the lip), then down its back
+      const ss: number[] = [];
+      for (let a = 0; a <= 18; a++) ss.push(rp.s0 + rp.len * Math.sin((a / 18) * Math.PI * 0.5) - (a === 18 ? 0.001 : 0));
+      ss.splice(17, 0, sEnd - 0.12);
+      for (const d of [0.25, 0.55, 0.85, 1.0]) ss.push(sEnd + back * d);
+      const base = pos.length / 3;
+      let nc = 0;
+      for (const s of ss) {
+        const onTop = s <= sEnd;
+        const sTop = Math.min(s, sEnd);
+        const dBack = onTop ? 0 : (s - sEnd) / back;
+        // across: the ground beside it, a rounded shoulder, the riding surface, the other shoulder
+        const row: { x: number; y: number; top: boolean }[] = [];
+        const shoulder = (xe: number, dir: number) => {
+          const he = T.groundY(sTop, xe) - T.baseY(sTop, xe);
+          const w = Math.max(0.5, he * 1.3);
+          const pts: { x: number; y: number; top: boolean }[] = [];
+          for (const [f, k] of [
+            [1, 0],
+            [0.62, 0.38],
+            [0.3, 0.8],
+            [0.1, 0.96],
+          ]) {
+            const x = xe + dir * w * f;
+            const g = terrainY(T, s, x) - 0.15;
+            pts.push({ x, y: g + (T.baseY(s, x) + he * k - g + 0.15) * (1 - dBack * dBack), top: false });
+          }
+          return pts;
+        };
+        row.push(...shoulder(rp.x0, -1));
         for (let b = 0; b <= nx; b++) {
           const x = rp.x0 + ((rp.x1 - rp.x0) * b) / nx;
-          T.world(s, x, T.groundY(s, x) + 0.02, tmp);
+          const yt = T.groundY(sTop, x) + 0.02;
+          const g = terrainY(T, s, x) - 0.15;
+          // the back falls away steeply, rounding over at the top
+          const y = onTop ? yt : g + (yt - g) * (1 - Math.pow(dBack, 1.6));
+          row.push({ x, y, top: onTop });
+        }
+        row.push(...shoulder(rp.x1, 1).reverse());
+        nc = row.length;
+        let arc = 0;
+        row.forEach((p, k) => {
+          T.world(s, p.x, p.y, tmp);
+          if (k > 0) {
+            const q = pos.length - 3;
+            arc += Math.hypot(tmp.x - pos[q], tmp.y - pos[q + 1], tmp.z - pos[q + 2]);
+          }
           pos.push(tmp.x, tmp.y, tmp.z);
-          C.copy(a >= ns - 1 ? lip : rampSnow);
-          if (a < ns - 1 && b % 2 === 1) C.lerp(shade, 0.12);
+          uv.push(arc / 7, s / 7);
+          trk.push(p.x, s, p.top ? 0.8 : 0);
+          rk.push(0);
+          C.copy(white);
+          // the dyed line along the lip
+          if (p.top && s > sEnd - 0.2) C.copy(lip);
           col.push(C.r, C.g, C.b);
-        }
+        });
       }
-      for (let a = 0; a < ns; a++)
-        for (let b = 0; b < nx; b++) {
-          const i = base + a * (nx + 1) + b;
-          idx.push(i, i + nx + 1, i + 1, i + 1, i + nx + 1, i + nx + 2);
+      for (let r = 0; r < ss.length - 1; r++)
+        for (let k = 0; k < nc - 1; k++) {
+          const i = base + r * nc + k;
+          idx.push(i, i + 1, i + nc, i + 1, i + nc + 1, i + nc);
         }
-      // the lip face and the sides drop to the snow
-      base = pos.length / 3;
-      const sEnd = rp.s0 + rp.len - 0.001;
-      for (let b = 0; b <= nx; b++) {
-        const x = rp.x0 + ((rp.x1 - rp.x0) * b) / nx;
-        T.world(sEnd, x, T.groundY(sEnd, x), tmp);
-        pos.push(tmp.x, tmp.y, tmp.z);
-        T.world(sEnd, x, terrainY(T, sEnd, x) - 0.2, tmp);
-        pos.push(tmp.x, tmp.y, tmp.z);
-        col.push(shade.r, shade.g, shade.b, shade.r, shade.g, shade.b);
-      }
-      for (let b = 0; b < nx; b++) {
-        const i = base + b * 2;
-        idx.push(i, i + 1, i + 2, i + 2, i + 1, i + 3);
-      }
-      for (const side of [0, 1]) {
-        const x = side ? rp.x1 : rp.x0;
-        const b0 = pos.length / 3;
-        const c = rp.big ? lip : shade;
-        for (let a = 0; a <= ns; a++) {
-          const s = rp.s0 + (rp.len * a) / ns - (a === ns ? 0.001 : 0);
-          T.world(s, x, T.groundY(s, x), tmp);
-          pos.push(tmp.x, tmp.y, tmp.z);
-          T.world(s, x, terrainY(T, s, x) - 0.2, tmp);
-          pos.push(tmp.x, tmp.y, tmp.z);
-          col.push(c.r, c.g, c.b, c.r, c.g, c.b);
-        }
-        for (let a = 0; a < ns; a++) {
-          const i = b0 + a * 2;
-          if (side) idx.push(i, i + 2, i + 1, i + 1, i + 2, i + 3);
-          else idx.push(i, i + 1, i + 2, i + 2, i + 1, i + 3);
-        }
-      }
       if (rp.big)
         for (const x of [rp.x0, rp.x1]) {
           T.world(sEnd, x, T.groundY(sEnd, x), tmp);
@@ -350,11 +370,14 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setAttribute('aTrack', new THREE.Float32BufferAttribute(trk, 3));
+    geo.setAttribute('aRock', new THREE.Float32BufferAttribute(rk, 1));
     geo.setIndex(idx);
     geo.computeVertexNormals();
-    const rm = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide }));
+    const rm = new THREE.Mesh(geo, snowMat);
     rm.receiveShadow = true;
-    rm.castShadow = true;
+    rm.castShadow = visuals.preset.shadowMap > 0;
     group.add(rm);
     if (flags.length) {
       const fm = new THREE.InstancedMesh(new THREE.ConeGeometry(0.5, 1.6, 4), mat(theme.accent, 0.5), flags.length);
