@@ -5,7 +5,7 @@ import { AVALANCHE_SPRAY, GRAB_START, SHOVE_TIME, uberRate, type RState, type Si
 import { LOCK, uberShow, type UberShow } from './uberPace';
 import { sfx } from '../audio';
 import { buildWorld, type WorldBits } from './world';
-import { mat, RiderModel, setEnvMap } from './riderModel';
+import { CLOTH, mat, RiderModel, setEnvMap } from './riderModel';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { avalancheLook, beastLook, boostColor, cometLook, mineLook, paradeLook, shieldColor, snowballLook, type Beast } from './cosmetics';
 import { applyQuality, visuals, type Quality } from '../config/visuals';
@@ -95,6 +95,11 @@ function dotTex(): THREE.Texture {
   return dot;
 }
 
+/** the small unevenness of real snow along the course (-1..1, smooth, a few metres across) */
+function snowChatter(s: number): number {
+  return Math.sin(s * 0.9) * 0.5 + Math.sin(s * 2.3 + 1.7) * 0.3 + Math.sin(s * 5.1 + 0.4) * 0.2;
+}
+
 let glowT: THREE.Texture | null = null;
 /** a soft round glow, bright in the middle */
 function glowTex(): THREE.Texture {
@@ -147,6 +152,8 @@ interface RiderView {
   uberShown: UberShow | null;
   tag: THREE.Sprite | null;
   key: string;
+  /** how the board lies on the snow (eased): pitch and bank */
+  ride: { pitch: number; bank: number; first: boolean };
 }
 
 export class View {
@@ -395,7 +402,7 @@ export class View {
         tag = nameTag(r.name, r.human ? '#ffe14d' : '#ffffff');
         this.scene.add(tag);
       }
-      this.riders.push({ model, shadow, bubble, aura, ring, uberShown: null, tag, key: `${r.riderId}:${r.outfit}:${r.gear}` });
+      this.riders.push({ model, shadow, bubble, aura, ring, uberShown: null, tag, key: `${r.riderId}:${r.outfit}:${r.gear}`, ride: { pitch: 0, bank: 0, first: true } });
     }
     // falling snow (or embers) around the camera
     const n = th.embers ? 500 : Math.round(1400 * th.snowfall);
@@ -461,6 +468,10 @@ export class View {
 
   render(dt: number): void {
     this.t += dt;
+    // the wind on everyone's clothes: the speed of the rider the camera is on (a breeze in the Locker)
+    CLOTH.uClothT.value = this.t;
+    const fr0 = this.sim && !this.showroom ? this.sim.riders[this.follow] : null;
+    CLOTH.uWind.value += ((fr0 ? Math.min(1, fr0.v / 38) : 0.15) - CLOTH.uWind.value) * Math.min(1, dt * 3);
     const sim = this.sim;
     if (this.showroom) {
       this.renderShowroom(dt);
@@ -523,8 +534,34 @@ export class View {
       const by = this.bigYetis.get(i);
       if (by) by.g.visible = false;
       const yaw = T.yawAt(S) - r.head;
-      const pitch = r.grounded || r.grind >= 0 ? Math.atan(T.gradeAt(S)) : Math.atan(T.gradeAt(S)) * 0.5 - Math.max(-0.4, Math.min(0.4, r.vy * 0.02));
-      m.root.rotation.set(pitch, yaw, 0, 'YXZ');
+      // On the snow the board lies on the snow as it is right there: pitched to its slope (up a ramp, over a roller)
+      // and tilted to its slope across (a berm, the bank of a turn), easing so it rolls rather than snaps. The rider's
+      // legs and upper body take the rest (RiderModel.dynamics).
+      const onSnow = r.grounded && r.grind < 0 && r.crash <= 0;
+      const rd = rv.ride;
+      let vAcc = 0;
+      let pitchT: number;
+      let bankT = 0;
+      if (onSnow) {
+        const g0 = T.groundY(S, X);
+        const ga = T.groundY(S + 1.1, X);
+        const gb = T.groundY(S - 1.1, X);
+        const grade = Math.atan(T.gradeAt(S));
+        pitchT = grade + Math.max(-0.5, Math.min(0.5, Math.atan((gb - ga) / 2.2) - grade));
+        bankT = -Math.atan((T.groundY(S, X + 0.6) - T.groundY(S, X - 0.6)) / 1.2);
+        // how hard the snow pushes up into the legs here: speed squared over the curve of the ground, plus the small
+        // unevenness of real snow at speed
+        vAcc = r.v * r.v * ((ga - 2 * g0 + gb) / (1.1 * 1.1)) + snowChatter(S) * Math.min(1, r.v / 25) * 9;
+      } else pitchT = r.grind >= 0 ? Math.atan(T.gradeAt(S)) : Math.atan(T.gradeAt(S)) * 0.5 - Math.max(-0.4, Math.min(0.4, r.vy * 0.02));
+      if (rd.first) {
+        rd.pitch = pitchT;
+        rd.first = false;
+      }
+      rd.pitch += (pitchT - rd.pitch) * Math.min(1, dt * (onSnow ? 14 : 8));
+      rd.bank += (bankT - rd.bank) * Math.min(1, dt * 9);
+      m.root.rotation.set(rd.pitch, yaw, rd.bank, 'YXZ');
+      // how hard they are turning: the carve's lean at this speed, in g (drawing only)
+      const latG = Math.max(-1.3, Math.min(1.3, (onSnow ? r.lean * r.v * r.v : 0) / 260));
       // the Uber as it is done: held for as long as it is held, winding down a moment after it is let go
       const cur = r.uber >= 0 ? r.rider.ubers[r.uber] : null;
       const last = rv.uberShown ? r.rider.ubers[rv.uberShown.slot] : null;
@@ -571,6 +608,9 @@ export class View {
           boosting: r.boosting || r.rocket > 0,
           t: this.t,
           swYaw: (r.sw ? Math.PI : 0) + r.pivot,
+          bank: rd.bank,
+          vAcc,
+          latG,
         },
         dt,
       );

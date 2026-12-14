@@ -70,6 +70,34 @@ export function mesh(geo: THREE.BufferGeometry, material: THREE.Material, x = 0,
   m.castShadow = true;
   return m;
 }
+/** shared by every rider's clothes: the time, and how hard the wind blows on them (0-1, the camera rider's speed) */
+export const CLOTH = { uClothT: { value: 0 }, uWind: { value: 0 } };
+/**
+ * Fabric that moves: the clothes' surface ripples in the wind of riding, faster and harder the faster you go, the
+ * waves running down the cloth (a vertex shader, so it costs nothing on the CPU).
+ */
+function cloth(m: THREE.MeshStandardMaterial, amount: number): THREE.MeshStandardMaterial {
+  if (m.userData.cloth) return m;
+  m.userData.cloth = true;
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uClothT = CLOTH.uClothT;
+    sh.uniforms.uWind = CLOTH.uWind;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uClothT;\nuniform float uWind;').replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+      {
+        float w = uWind * ${amount.toFixed(4)};
+        float ph = uClothT * (7.0 + uWind * 16.0);
+        float ripple = sin(ph - position.y * 36.0 + position.x * 19.0) * 0.6 + sin(ph * 1.7 + position.z * 43.0 - position.y * 15.0) * 0.4;
+        transformed += objectNormal * ripple * w;
+      }`,
+    );
+  };
+  m.customProgramCacheKey = () => 'cloth' + amount;
+  m.needsUpdate = true;
+  return m;
+}
+
 /** a pivot group with a rounded limb hanging below it */
 function limb(material: THREE.Material, len: number, r: number): THREE.Group {
   const g = new THREE.Group();
@@ -256,6 +284,13 @@ export interface PoseIn {
   /** riding switch: PI turned round (a skier backwards, a snowboarder the other foot forward); between 0 and PI while
    * turning round on the snow. Steering, leans and flips still read in the course's frame. */
   swYaw?: number;
+  // ---- what the snow does to the body (drawing only; from the ground's shape under the rider)
+  /** the slope across under the board (radians; the whole rider is tilted by it, the upper body stays upright) */
+  bank?: number;
+  /** the ground pushing up into the legs (m/s²: + in a dip or at the foot of a roller, - over a crest) */
+  vAcc?: number;
+  /** how hard the rider is turning, in g (+ toward the course's right) */
+  latG?: number;
 }
 
 /** the joints that are eased toward a target each frame */
@@ -388,6 +423,23 @@ export class RiderModel {
   private tweakV = 0;
   private first = true;
 
+  // ---- the body's own motion on top of the pose (see dynamics()): each a spring, so it overshoots and settles
+  private hood: THREE.Group | null = null;
+  /** how much the riding motion is on (eases in on the snow, out in the air and in tricks) */
+  private dynK = 0;
+  /** the upper body thrown about by turns (sideways) and by speeding up / slowing down (fore and aft) */
+  private latX = 0;
+  private latV = 0;
+  private fwdX = 0;
+  private fwdV = 0;
+  /** the arms flung up by a bump, and the hood bouncing */
+  private armX = 0;
+  private armV = 0;
+  private hoodX = 0;
+  private hoodV = 0;
+  private lastSpeed = -1;
+  private accF = 0;
+
   /** parts of the cosmetics that move (a propeller, a cape, a balloon, jetpack flames, wings) */
   private movers: THREE.Object3D[] = [];
 
@@ -421,6 +473,12 @@ export class RiderModel {
     const accentM = smat(of.accent, { rough: 0.6 });
     const darkM = smat(0x1e1f26, { rough: 0.55 });
     const skinM = smat(rider.skin, { rough: 0.55 });
+    // (the jacket and sleeves flap more than the trousers; metal suits and bare skin do not ripple)
+    if (!cd?.metal) {
+      cloth(jacketM, 0.011);
+      if (sleeveM !== jacketM) cloth(sleeveM, 0.009);
+      cloth(pantsM, 0.006);
+    }
     const upM = cd?.bare?.upper ? skinM : sleeveM;
     const foreM = cd?.bare?.fore ? skinM : sleeveM;
     const thighM = cd?.bare?.thigh ? skinM : pantsM;
@@ -493,9 +551,14 @@ export class RiderModel {
     collar.rotation.x = Math.PI / 2;
     this.torso.add(collar);
     if (!cd?.noHood) {
-      const hood = mesh(sphere(0.15 * k), sleeveM, 0, 0.6 * k, -0.15 * k);
+      // the hood hangs from a pivot at the collar, so it can bounce and blow back
+      const hp = new THREE.Group();
+      hp.position.set(0, 0.66 * k, -0.1 * k);
+      const hood = mesh(sphere(0.15 * k), sleeveM, 0, -0.06 * k, -0.05 * k);
       hood.scale.set(1.05, 0.75, 0.6);
-      this.torso.add(hood);
+      hp.add(hood);
+      this.torso.add(hp);
+      this.hood = hp;
     }
     if (!cd?.noPack) {
       this.torso.add(mesh(rbox(0.3 * k, 0.34 * k, 0.12 * k, 0.05), darkM, 0, 0.36 * k, -0.2 * k));
@@ -642,6 +705,11 @@ export class RiderModel {
     const su = p.uber && p.uberEnv !== undefined && uOut < LOCK ? 1 - uOut / LOCK : -1;
     const stomp = su < 0 ? 0 : smooth(Math.min(1, su / 0.25)) * (1 - smooth(Math.max(0, (su - 0.6) / 0.4)));
     if (stomp > 0) crouch = Math.max(crouch, 0.5 + 0.75 * stomp);
+    // the legs soak up the snow: bent deeper where it pushes up (a dip, the foot of a roller), longer over a crest,
+    // with a kick to the spring so it gives and comes back
+    const vAcc = !air && !p.crashing ? Math.max(-25, Math.min(40, p.vAcc ?? 0)) : 0;
+    crouch += Math.max(-0.12, Math.min(0.32, vAcc * 0.008));
+    this.crouchV += vAcc * 0.09 * Math.min(dt, 0.05);
     // crouch is a spring (so it overshoots a little after a landing)
     this.crouchV += ((crouch - this.crouchX) * 160 - this.crouchV * 15) * Math.min(dt, 0.05);
     this.crouchX = Math.max(0, Math.min(1.35, this.crouchX + this.crouchV * Math.min(dt, 0.05)));
@@ -897,6 +965,7 @@ export class RiderModel {
     this.hips.position.y += (hipTarget - this.hips.position.y) * Math.min(1, dt * (air ? 6 : 18));
 
     if (this.movers.length) this.animateMovers(t, speed);
+    this.dynamics(p, dt, air, vAcc, speed);
     let gearOff = false;
     const env = p.uberEnv;
     if (p.uber && (env === undefined || env > 0.002)) {
@@ -924,6 +993,66 @@ export class RiderModel {
       return;
     }
     if (!gearOff) this.gearToFeet(C, c);
+  }
+
+  /** turn a part about an axis given in the rider's own (root) frame, on top of its pose */
+  private tiltInRoot(o: THREE.Object3D, axis: THREE.Vector3, angle: number): void {
+    if (Math.abs(angle) < 1e-4) return;
+    // the part's parent's turn relative to the root
+    Q1.identity();
+    const chain: THREE.Object3D[] = [];
+    for (let p = o.parent; p && p !== this.root; p = p.parent) chain.push(p);
+    for (let i = chain.length - 1; i >= 0; i--) Q1.multiply(chain[i].quaternion);
+    V3.copy(axis).applyQuaternion(Q1.invert());
+    o.quaternion.premultiply(Q2.setFromAxisAngle(V3, angle));
+  }
+
+  /**
+   * The body riding for real, on top of the pose: the upper body stays upright when the snow slopes across under the
+   * board, sways with the weight of a turn and lags a change of speed (springs, so it overshoots and settles), the
+   * head keeps the eyes level, the arms are flung up by a bump, and the hood bounces and blows back in the wind.
+   */
+  private dynamics(p: PoseIn, dt: number, air: boolean, vAcc: number, speed: number): void {
+    const h = Math.min(dt, 0.05);
+    const riding = !air && !p.crashing && !p.uber && !p.grinding;
+    this.dynK += ((riding ? 1 : 0) - this.dynK) * Math.min(1, dt * (riding ? 4 : 10));
+    // springs: x'' = k (target - x) - c x'
+    const spring = (x: number, v: number, target: number, k: number, c: number): [number, number] => {
+      v += (k * (target - x) - c * v) * h;
+      return [x + v * h, v];
+    };
+    const latG = Math.max(-1.3, Math.min(1.3, p.latG ?? 0));
+    [this.latX, this.latV] = spring(this.latX, this.latV, latG, 55, 7);
+    // speeding up and slowing down (filtered, from the speed itself)
+    if (this.lastSpeed < 0) this.lastSpeed = speed;
+    const acc = (speed - this.lastSpeed) / Math.max(1e-3, dt);
+    this.lastSpeed = speed;
+    this.accF += (Math.max(-30, Math.min(30, acc)) - this.accF) * Math.min(1, dt * 5);
+    [this.fwdX, this.fwdV] = spring(this.fwdX, this.fwdV, Math.max(-1, Math.min(1, -this.accF / 9.8)), 40, 6);
+    // the arms: kicked up by the snow pushing in, back down on a soft spring
+    this.armV += -vAcc * 0.06 * h;
+    [this.armX, this.armV] = spring(this.armX, this.armV, 0, 70, 6);
+    // the hood: blown back by speed, bounced by the legs' spring
+    this.hoodV += (-this.crouchV * 2.2 - vAcc * 0.05) * h;
+    [this.hoodX, this.hoodV] = spring(this.hoodX, this.hoodV, -Math.min(0.9, speed * 0.018), 90, 5);
+    if (this.hood) this.hood.rotation.set(Math.max(-1.2, Math.min(0.5, this.hoodX)) * (0.4 + 0.6 * this.dynK), 0, Math.sin(p.t * (6 + speed * 0.3)) * 0.05 * Math.min(1, speed / 25));
+
+    const k = this.dynK;
+    if (k < 0.01) return;
+    const bank = Math.max(-0.6, Math.min(0.6, p.bank ?? 0));
+    // upper body: upright on a side slope (most of the bank taken out at the hips), leaning a little deeper into a
+    // turn as its weight builds (and swinging past on a quick change of edge), and thrown forward braking / back
+    // speeding up
+    this.tiltInRoot(this.torso, ZAX, (-bank * 0.7 - this.latX * 0.16) * k);
+    this.tiltInRoot(this.torso, XAX, this.fwdX * 0.14 * k);
+    // the head keeps the horizon level: it takes out most of what is left of the bank and the carve's roll
+    // (the carve's roll of the whole body, in the course's frame)
+    const roll = this.cur.roll;
+    this.tiltInRoot(this.head, ZAX, (-(bank * 0.3) - roll * 0.45 + this.latX * 0.08) * k);
+    // arms out with a bump, swinging outward on the turn's weight
+    const a = Math.max(-0.6, Math.min(0.6, this.armX)) * k;
+    this.armL.rotation.z += -a - this.latX * 0.12 * k;
+    this.armR.rotation.z += a - this.latX * 0.12 * k;
   }
 
   /** the parts an Uber moves, as the rider's own pose left them */
