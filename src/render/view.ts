@@ -10,6 +10,11 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { avalancheLook, beastLook, boostColor, cometLook, mineLook, paradeLook, shieldColor, snowballLook, type Beast } from './cosmetics';
 import { applyQuality, visuals, type Quality } from '../config/visuals';
 import type { PostFX } from './post';
+import { installHeightFog, skyEnvironment, themeAtTime } from './atmosphere';
+import type { Theme } from '../data/courses';
+
+// valley haze in every material's fog (before any shader compiles)
+installHeightFog();
 
 const tmp = { x: 0, y: 0, z: 0 };
 const VA = new THREE.Vector3();
@@ -152,6 +157,8 @@ export class View {
   hemi: THREE.HemisphereLight;
   world: WorldBits | null = null;
   sim: Sim | null = null;
+  /** the course's look as drawn (its theme at the chosen time of day) */
+  theme: Theme | null = null;
   riders: RiderView[] = [];
   projMeshes = new Map<number, THREE.Object3D>();
   bigYetis = new Map<number, Beast>();
@@ -351,7 +358,8 @@ export class View {
     this.clear();
     this.sim = sim;
     this.follow = followIdx;
-    const th = sim.course.theme;
+    // the course's look, at the time of day chosen in config/visuals.ts
+    const th = (this.theme = themeAtTime(sim.course.theme));
     this.world = buildWorld(sim.track, th);
     this.scene.add(this.world.group, this.world.skyGroup);
     this.scene.fog = new THREE.Fog(th.fog, th.fogNear, th.fogFar);
@@ -361,6 +369,9 @@ export class View {
     this.hemi.color.set(th.ambient);
     // light bounced up off the snow: bright, a little blue (shaded snow stays luminous, not grey)
     this.hemi.groundColor.set(th.snowShade).lerp(COL.white, th.surface === 'sand' ? 0.2 : 0.45);
+    // the sky's own light on everything (image-based lighting from this course's sky)
+    this.scene.environment?.dispose();
+    this.scene.environment = skyEnvironment(this.renderer, th);
     this.refreshLights();
     for (const r of sim.riders) {
       const model = new RiderModel(r.rider, r.outfit, r.gear, r.looks);
@@ -418,7 +429,8 @@ export class View {
   refreshLights(): void {
     this.sun.intensity = visuals.sun;
     this.hemi.intensity = visuals.hemi;
-    const th = this.sim?.course.theme;
+    this.scene.environmentIntensity = visuals.skyLight;
+    const th = this.theme;
     const f = this.scene.fog;
     if (th && f instanceof THREE.Fog) {
       f.near = th.fogNear / visuals.fog;
@@ -459,7 +471,7 @@ export class View {
       return;
     }
     const T = sim.track;
-    const th = sim.course.theme;
+    const th = this.theme ?? sim.course.theme;
     for (const f of this.world.animated) f(this.t);
     const snowC = COL.snow.set(th.snow);
     const boostC = COL.boost.set(th.accent2);

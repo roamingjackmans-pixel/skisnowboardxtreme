@@ -8,6 +8,7 @@ import { mat } from './riderModel';
 import { fbm, ridged } from './noise';
 import { terrainY } from './terrain';
 import { OWN_HORIZON, sandTexture, themedScenery } from './themes';
+import { skyMaterial } from './atmosphere';
 
 const tmp = { x: 0, y: 0, z: 0 };
 const C = new THREE.Color();
@@ -714,17 +715,8 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
 
   // ---------------------------------------------------------------- sky
   const skyGroup = new THREE.Group();
-  const sky = new THREE.Mesh(
-    new THREE.SphereGeometry(1800, 24, 12),
-    new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      depthWrite: false,
-      fog: false,
-      uniforms: { top: { value: new THREE.Color(theme.skyTop) }, bottom: { value: new THREE.Color(theme.skyBottom) } },
-      vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: 'uniform vec3 top; uniform vec3 bottom; varying vec3 vP; void main(){ float h = clamp(vP.y*1.6+0.25,0.0,1.0); gl_FragColor = vec4(mix(bottom, top, pow(h,0.8)),1.0); }',
-    }),
-  );
+  // the gradient, haze along the horizon and a glow round the sun (render/atmosphere.ts)
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(1800, 32, 16), skyMaterial(theme));
   sky.renderOrder = -10;
   skyGroup.add(sky);
   // sun or moon
