@@ -13,6 +13,9 @@ import { ACC_BUILD, BOARD_BUILD, CLOTHES_DEF, HEAD_BUILD, SKI_BUILD, type Rig } 
 
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { LOCK } from './uberPace';
+import { bodyMaterial, buildSkin, type ClothU } from './skinBody';
+import { boardGeometry, skiGeometry } from './gear';
+import { visuals } from '../config/visuals';
 
 const box = new THREE.BoxGeometry(1, 1, 1);
 const mats = new Map<string, THREE.Material>();
@@ -64,7 +67,7 @@ export function smat(color: number, o: { map?: THREE.Texture; rough?: number; me
   }
   return m;
 }
-export function mesh(geo: THREE.BufferGeometry, material: THREE.Material, x = 0, y = 0, z = 0): THREE.Mesh {
+export function mesh(geo: THREE.BufferGeometry, material: THREE.Material | THREE.Material[], x = 0, y = 0, z = 0): THREE.Mesh {
   const m = new THREE.Mesh(geo, material);
   m.position.set(x, y, z);
   m.castShadow = true;
@@ -101,9 +104,17 @@ function cloth(m: THREE.MeshStandardMaterial, amount: number): THREE.MeshStandar
 /** a pivot group with a rounded limb hanging below it */
 function limb(material: THREE.Material, len: number, r: number): THREE.Group {
   const g = new THREE.Group();
-  g.add(mesh(capsule(r, len - r * 0.9), material, 0, -len / 2, 0));
+  g.add(body(mesh(capsule(r, len - r * 0.9), material, 0, -len / 2, 0)));
   return g;
 }
+/** marks a part the continuous skin replaces (it stays in the tree, empty, for anything attached to it) */
+function body<T extends THREE.Object3D>(o: T): T {
+  o.userData.bodyPart = true;
+  return o;
+}
+const EMPTY = new THREE.BufferGeometry();
+/** the head is drawn at life size (the old one was cartoon-big); hats and goggles shrink with it */
+const HEAD_SCALE = 0.74;
 
 const hex = (c: number) => '#' + c.toString(16).padStart(6, '0');
 const texs = new Map<string, THREE.Texture>();
@@ -423,6 +434,9 @@ export class RiderModel {
   private tweakV = 0;
   private first = true;
 
+  /** the continuous skin, and its cloth's uniforms (this rider's own) */
+  skin: THREE.SkinnedMesh | null = null;
+  clothU: ClothU = { uFlow: { value: new THREE.Vector3() }, uWindK: { value: 0 }, uT: { value: 0 } };
   // ---- the body's own motion on top of the pose (see dynamics()): each a spring, so it overshoots and settles
   private hood: THREE.Group | null = null;
   /** how much the riding motion is on (eases in on the snow, out in the air and in tricks) */
@@ -486,31 +500,25 @@ export class RiderModel {
     const rideBuild = looks?.ride ? (this.ski ? SKI_BUILD[looks.ride] : BOARD_BUILD[looks.ride]) : undefined;
 
     // the board or the skis
+    const baseM = smat(0x15161b, { rough: 0.25, key: 'base' });
+    const edgeM = smat(0x9aa0a8, { rough: 0.25, metal: 0.9, key: 'edge' });
     const gc = gear?.color ?? 0x666666;
     const gs = gear?.stripe ?? 0xffffff;
     if (this.ski) {
       const skiM = smat(gc, { map: deckTex(gc, gs, true), key: `s${gc}${gs}`, rough: 0.35 });
       for (const g of [this.skiL, this.skiR]) {
         if (rideBuild) (rideBuild as (G: THREE.Group) => void)(g);
-        else {
-          g.add(mesh(rbox(0.1, 0.035, 1.7, 0.016), skiM, 0, -0.1, 0.08));
-          const tip = mesh(rbox(0.1, 0.035, 0.2, 0.016), skiM, 0, -0.07, 0.98);
-          tip.rotation.x = -0.45;
-          g.add(tip);
-        }
+        // one shaped ski: sidecut, a turned-up tip and tail, printed top, dark base, steel edges
+        else g.add(mesh(skiGeometry(), [skiM, baseM, edgeM], 0, -0.1, 0.08));
         g.add(mesh(rbox(0.12, 0.06, 0.32, 0.02), darkM, 0, -0.06, 0));
         this.boardG.add(g);
       }
     } else {
       const deckM = smat(gc, { map: deckTex(gc, gs, false), key: `d${gc}${gs}`, rough: 0.35 });
       if (rideBuild) (rideBuild as (B: THREE.Group) => void)(this.boardG);
-      else this.boardG.add(mesh(rbox(0.3, 0.045, 1.5, 0.02), deckM, 0, -0.11, 0));
+      // one shaped board: sidecut, rockered nose and tail, printed top sheet, dark base, steel edges
+      else this.boardG.add(mesh(boardGeometry(), [deckM, baseM, edgeM], 0, -0.1, 0));
       for (const end of [1, -1]) {
-        if (!rideBuild) {
-          const kick = mesh(rbox(0.3, 0.045, 0.24, 0.02), deckM, 0, -0.075, end * 0.84);
-          kick.rotation.x = -end * 0.32;
-          this.boardG.add(kick);
-        }
         // bindings: base plate and a high-back
         this.boardG.add(mesh(rbox(0.26, 0.05, 0.16, 0.02), darkM, 0, -0.07, end * 0.26));
         const hb = mesh(rbox(0.04, 0.16, 0.14, 0.015), accentM, 0.13, -0.0, end * 0.26);
@@ -531,8 +539,8 @@ export class RiderModel {
       sh.position.y = -0.46 * k;
       sh.name = 'shin';
       // a chunky boot with a coloured sole
-      const boot = mesh(rbox(0.16 * k, 0.15, 0.3, 0.05), darkM, 0, -0.46 * k, 0.04);
-      boot.add(mesh(rbox(0.17 * k, 0.04, 0.32, 0.015), accentM, 0, -0.07, 0));
+      const boot = body(mesh(rbox(0.16 * k, 0.15, 0.3, 0.05), darkM, 0, -0.46 * k, 0.04));
+      boot.add(body(mesh(rbox(0.17 * k, 0.04, 0.32, 0.015), accentM, 0, -0.07, 0)));
       boot.name = side < 0 ? 'footL' : 'footR';
       sh.add(boot);
       th.add(sh);
@@ -541,36 +549,36 @@ export class RiderModel {
     };
     [this.thighL, this.shinL, this.footL] = mk(-1);
     [this.thighR, this.shinR, this.footR] = mk(1);
-    this.hips.add(mesh(rbox(0.36 * k, 0.22, 0.25 * k, 0.08), pantsM, 0, 0.02, 0));
+    this.hips.add(body(mesh(rbox(0.36 * k, 0.22, 0.25 * k, 0.08), pantsM, 0, 0.02, 0)));
 
     // the jacket: puffy, printed, with a hem, a collar, a hood hanging down the back, straps and a small pack
     this.hips.add(this.torso);
-    this.torso.add(mesh(rbox(0.46 * k, 0.62 * k, 0.31 * k, 0.13), jacketM, 0, 0.32 * k, 0));
-    this.torso.add(mesh(rbox(0.48 * k, 0.08, 0.33 * k, 0.035), accentM, 0, 0.05 * k, 0));
-    const collar = mesh(new THREE.TorusGeometry(0.1 * k, 0.045 * k, 8, 18), sleeveM, 0, 0.63 * k, 0);
+    this.torso.add(body(mesh(rbox(0.46 * k, 0.62 * k, 0.31 * k, 0.13), jacketM, 0, 0.32 * k, 0)));
+    this.torso.add(body(mesh(rbox(0.48 * k, 0.08, 0.33 * k, 0.035), accentM, 0, 0.05 * k, 0)));
+    const collar = body(mesh(new THREE.TorusGeometry(0.1 * k, 0.045 * k, 8, 18), sleeveM, 0, 0.63 * k, 0));
     collar.rotation.x = Math.PI / 2;
     this.torso.add(collar);
     if (!cd?.noHood) {
       // the hood hangs from a pivot at the collar, so it can bounce and blow back
       const hp = new THREE.Group();
       hp.position.set(0, 0.66 * k, -0.1 * k);
-      const hood = mesh(sphere(0.15 * k), sleeveM, 0, -0.06 * k, -0.05 * k);
+      const hood = body(mesh(sphere(0.15 * k), sleeveM, 0, -0.06 * k, -0.05 * k));
       hood.scale.set(1.05, 0.75, 0.6);
       hp.add(hood);
       this.torso.add(hp);
       this.hood = hp;
     }
     if (!cd?.noPack) {
-      this.torso.add(mesh(rbox(0.3 * k, 0.34 * k, 0.12 * k, 0.05), darkM, 0, 0.36 * k, -0.2 * k));
-      for (const sx of [-0.11, 0.11]) this.torso.add(mesh(rbox(0.045 * k, 0.44 * k, 0.03, 0.012), darkM, sx * k, 0.38 * k, 0.155 * k));
+      this.torso.add(body(mesh(rbox(0.3 * k, 0.34 * k, 0.12 * k, 0.05), darkM, 0, 0.36 * k, -0.2 * k)));
+      for (const sx of [-0.11, 0.11]) this.torso.add(body(mesh(rbox(0.045 * k, 0.44 * k, 0.03, 0.012), darkM, sx * k, 0.38 * k, 0.155 * k)));
     }
     const mkArm = (side: number): [THREE.Group, THREE.Group] => {
       const up = limb(upM, 0.32 * k, 0.066 * k);
       up.position.set(side * 0.28 * k, 0.55 * k, 0);
       const fo = limb(foreM, 0.3 * k, 0.059 * k);
       fo.position.y = -0.32 * k;
-      fo.add(mesh(cylinder(0.064 * k, 0.064 * k, 0.05), accentM, 0, -0.27 * k, 0));
-      const glove = mesh(sphere(0.07 * k), darkM, 0, -0.34 * k, 0);
+      fo.add(body(mesh(cylinder(0.064 * k, 0.064 * k, 0.05), accentM, 0, -0.27 * k, 0)));
+      const glove = body(mesh(sphere(0.07 * k), darkM, 0, -0.34 * k, 0));
       glove.scale.set(1, 1.2, 0.85);
       fo.add(glove);
       up.add(fo);
@@ -591,11 +599,11 @@ export class RiderModel {
     // head: face, nose, goggles with a glossy lens on a strap
     this.torso.add(this.head);
     this.head.position.y = 0.74 * k;
-    this.head.add(mesh(capsule(0.05, 0.08), skinM, 0, -0.15, 0));
-    const skull = mesh(sphere(0.155), skinM, 0, 0, 0);
+    this.head.add(body(mesh(capsule(0.05, 0.08), skinM, 0, -0.15, 0)));
+    const skull = body(mesh(sphere(0.155), skinM, 0, 0, 0));
     skull.scale.set(1, 1.12, 1.02);
     this.head.add(skull);
-    this.head.add(mesh(sphere(0.028), skinM, 0, -0.02, 0.155));
+    this.head.add(body(mesh(sphere(0.028), skinM, 0, -0.02, 0.155)));
     this.head.add(mesh(cylinder(0.162, 0.162, 0.05, true), darkM, 0, 0.04, 0));
     const lens = mesh(rbox(0.25, 0.085, 0.07, 0.03), smat(of.accent, { rough: 0.12, metal: 0.65, glow: 0.18 }), 0, 0.04, 0.135);
     this.head.add(lens);
@@ -606,6 +614,21 @@ export class RiderModel {
     else this.addHat(of.hat, of.hatColor, rider.hair);
     cd?.extra?.(rig);
     if (looks?.acc) ACC_BUILD[looks.acc]?.(rig);
+    // ---- one continuous skin for the body and clothes (render/skinBody.ts), replacing the parts above
+    this.head.scale.setScalar(HEAD_SCALE);
+    try {
+      const u = this.clothU;
+      const bm = (m: THREE.Material, f: number) => bodyMaterial(m, u, f);
+      const packM = smat(0x24262e, { rough: 0.7, key: 'pack' });
+      const mats = { jacket: bm(jacketM, 1), upper: bm(upM, 0.8), fore: bm(foreM, 0.8), pelvis: bm(pantsM, 0.5), thigh: bm(thighM, 0.7), shin: bm(shinM, 1), glove: bm(darkM, 0.2), skin: bm(skinM, 0), gaiter: bm(accentM, 0.4), boot: bm(smat(0x1b1c22, { rough: 0.35, key: 'boot' }), 0), sole: bm(accentM, 0), pack: bm(packM, 0.15) };
+      const joints = [this.hips, this.thighL, this.shinL, this.thighR, this.shinR, this.torso, this.armL, this.foreL, this.armR, this.foreR, this.head, this.hood ?? this.torso, this.footL, this.footR];
+      this.skin = buildSkin({ k, ski: this.ski, noHood: !!cd?.noHood, noPack: !!cd?.noPack, root: this.root, joints }, mats, visuals.quality === 'low' ? 0.021 : visuals.quality === 'medium' ? 0.016 : 0.0135, HEAD_SCALE);
+      this.root.traverse((o) => {
+        if (o.userData.bodyPart) (o as THREE.Mesh).geometry = EMPTY;
+      });
+    } catch (e) {
+      console.warn('rider skin', e);
+    }
     this.root.traverse((o) => {
       if (/^(spinner|flap|bob|flame|wing-1|wing1)$/.test(o.name)) {
         o.userData.base = { x: o.position.x, y: o.position.y, z: o.position.z, rx: o.rotation.x, rz: o.rotation.z };
@@ -1035,6 +1058,13 @@ export class RiderModel {
     // the hood: blown back by speed, bounced by the legs' spring
     this.hoodV += (-this.crouchV * 2.2 - vAcc * 0.05) * h;
     [this.hoodX, this.hoodV] = spring(this.hoodX, this.hoodV, -Math.min(0.9, speed * 0.018), 90, 5);
+    // the skin's loose fabric: pushed back by the wind of riding, flung by the turn, the legs' spring and speed changes
+    {
+      const wind = Math.min(1, speed / 32);
+      this.clothU.uWindK.value = wind;
+      this.clothU.uT.value = p.t;
+      this.clothU.uFlow.value.set(-this.latX * 0.05, -this.crouchV * 0.012 + this.armX * 0.02, -0.035 * wind - this.fwdX * 0.04);
+    }
     if (this.hood) this.hood.rotation.set(Math.max(-1.2, Math.min(0.5, this.hoodX)) * (0.4 + 0.6 * this.dynK), 0, Math.sin(p.t * (6 + speed * 0.3)) * 0.05 * Math.min(1, speed / 25));
 
     const k = this.dynK;

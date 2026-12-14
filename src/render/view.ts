@@ -376,7 +376,10 @@ export class View {
     this.sim = null;
   }
 
+  /** how long building the last course took (ms): the world, and the riders */
+  loadMs = { world: 0, riders: 0 };
   load(sim: Sim, followIdx: number, names: boolean): void {
+    const tl0 = performance.now();
     this.clear();
     this.sim = sim;
     this.follow = followIdx;
@@ -395,6 +398,8 @@ export class View {
     this.scene.environment?.dispose();
     this.scene.environment = skyEnvironment(this.renderer, th);
     this.refreshLights();
+    const tl1 = performance.now();
+    this.loadMs.world = tl1 - tl0;
     for (const r of sim.riders) {
       const model = new RiderModel(r.rider, r.outfit, r.gear, r.looks);
       this.scene.add(model.root);
@@ -419,6 +424,7 @@ export class View {
       }
       this.riders.push({ model, shadow, bubble, aura, ring, uberShown: null, tag, key: `${r.riderId}:${r.outfit}:${r.gear}`, ride: { pitch: 0, bank: 0, first: true, wasOn: true, wasCrash: false, lastVy: 0 } });
     }
+    this.loadMs.riders = performance.now() - tl1;
     // falling snow (or embers) around the camera
     this.trails.load(sim.riders.map((r) => r.rider.discipline === 'ski'), th.snowShade, th.snow);
     this.puffs.tint(th.snow, th.snowShade);
