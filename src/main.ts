@@ -19,7 +19,7 @@ import { Tutorial } from './ui/tutorial';
 import { playCarnage, type CarnageRow } from './ui/carnage';
 import { smoothProxies } from './net/sync';
 import { View } from './render/view';
-import { applyQuality, autoQuality, saveQuality, savedQuality, startQuality, type Quality } from './config/visuals';
+import { applyQuality, autoQuality, saveQuality, savedQuality, startQuality, visuals, type Quality } from './config/visuals';
 import { bookPct, courseUnlocked, renameRider, riderName, gearUnlocked, loadout, MAX_PER_STAT, outfitUnlocked, POINT_VALUE, profile, riderGolds, riderUnlocked, save, totalGolds, upgradePoints, upgrades, upgradeStats, looksFor, uberOrderFor, setUberButton, uberChoices, takeOffUber } from './save';
 import { fmtTime, Hud } from './ui/hud';
 
@@ -1101,8 +1101,13 @@ function handleEvent(e: SimEvent): void {
         sfx.uber();
         hud.flash();
         view.kick(0.5);
+        view.moment(1);
         say(`${sim.riders[R.me].rider.shout}`, true);
-      } else sfx.trick(e.pts);
+      } else {
+        sfx.trick(e.pts);
+        // a huge landing: a beat of slow motion on screen (drawing only)
+        if (e.pts >= visuals.slowmo.minTrick) view.moment(0.8);
+      }
       if (e.pts > 2500 && !e.uber) say(['Huge!', 'Sick!', 'Insane!', 'Monster!'][Math.floor(Math.random() * 4)]);
       {
         const list = (profile.book[R.riderId] ??= []);
@@ -1118,6 +1123,7 @@ function handleEvent(e: SimEvent): void {
         sfx.crash();
         hud.bad('WIPEOUT!');
         view.kick(0.7);
+        view.moment(0.7);
       }
       break;
     case 'land':

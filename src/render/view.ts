@@ -12,11 +12,14 @@ import { applyQuality, visuals, type Quality } from '../config/visuals';
 import type { PostFX } from './post';
 import { installHeightFog, skyEnvironment, themeAtTime } from './atmosphere';
 import type { Theme } from '../data/courses';
+import { Puffs, Streaks, Trails } from './fx';
+import { SNOW_U } from './world';
 
 // valley haze in every material's fog (before any shader compiles)
 installHeightFog();
 
 const tmp = { x: 0, y: 0, z: 0 };
+const tmp2 = { x: 0, y: 0, z: 0 };
 const VA = new THREE.Vector3();
 const V = new THREE.Vector3();
 const V2 = new THREE.Vector3();
@@ -153,7 +156,7 @@ interface RiderView {
   tag: THREE.Sprite | null;
   key: string;
   /** how the board lies on the snow (eased): pitch and bank */
-  ride: { pitch: number; bank: number; first: boolean };
+  ride: { pitch: number; bank: number; first: boolean; wasOn: boolean; wasCrash: boolean; lastVy: number };
 }
 
 export class View {
@@ -170,6 +173,15 @@ export class View {
   projMeshes = new Map<number, THREE.Object3D>();
   bigYetis = new Map<number, Beast>();
   spray = new Particles(700, 0.32, false);
+  /** soft powder: carving spray, landing and wipeout bursts */
+  puffs = new Puffs(1600);
+  /** the tracks carved behind riders */
+  trails = new Trails();
+  /** wind streaks past the camera at speed */
+  streaks = new Streaks(120);
+  /** slow motion left (s) and how slow (drawing only: particles and animation; the race runs on) */
+  private slowT = 0;
+  private slowK = 1;
   sparks = new Particles(400, 0.45, true);
   /** the boost trail: faint, so the rider's legs still show through it */
   boostFx = new Particles(300, 0.36, true, 0.28);
@@ -209,7 +221,7 @@ export class View {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = visuals.exposure;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     // a soft studio to reflect, for metal only
     const pm = new THREE.PMREMGenerator(this.renderer);
     setEnvMap(pm.fromScene(new RoomEnvironment(), 0.04).texture);
@@ -223,8 +235,9 @@ export class View {
     sc.far = 200;
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.04;
+    this.sun.shadow.radius = 2.5;
     this.scene.add(this.sun, this.hemi, this.sun.target);
-    this.scene.add(this.spray.pts, this.sparks.pts, this.boostFx.pts);
+    this.scene.add(this.spray.pts, this.sparks.pts, this.boostFx.pts, this.puffs.pts, this.trails.group, this.streaks.lines);
     this.setQuality(visuals.quality);
     window.addEventListener('resize', () => this.resize());
     // phones: the new size only settles a moment after turning
@@ -335,6 +348,8 @@ export class View {
 
   clear(): void {
     this.exitShowroom();
+    this.trails.dispose();
+    this.theme = null;
     if (this.world) {
       this.scene.remove(this.world.group, this.world.skyGroup);
       this.world.group.traverse((o) => {
@@ -402,10 +417,12 @@ export class View {
         tag = nameTag(r.name, r.human ? '#ffe14d' : '#ffffff');
         this.scene.add(tag);
       }
-      this.riders.push({ model, shadow, bubble, aura, ring, uberShown: null, tag, key: `${r.riderId}:${r.outfit}:${r.gear}`, ride: { pitch: 0, bank: 0, first: true } });
+      this.riders.push({ model, shadow, bubble, aura, ring, uberShown: null, tag, key: `${r.riderId}:${r.outfit}:${r.gear}`, ride: { pitch: 0, bank: 0, first: true, wasOn: true, wasCrash: false, lastVy: 0 } });
     }
     // falling snow (or embers) around the camera
-    const n = th.embers ? 500 : Math.round(1400 * th.snowfall);
+    this.trails.load(sim.riders.map((r) => r.rider.discipline === 'ski'), th.snowShade, th.snow);
+    this.puffs.tint(th.snow, th.snowShade);
+    const n = Math.round((th.embers ? 500 : 1400 * th.snowfall) * Math.max(0.4, visuals.preset.particles));
     if (n > 0) {
       const p = new Float32Array(n * 3);
       for (let i = 0; i < n; i++) p.set([(Math.random() - 0.5) * 80, Math.random() * 40, (Math.random() - 0.5) * 80], i * 3);
@@ -445,6 +462,16 @@ export class View {
     }
   }
 
+  /**
+   * A big moment (a huge landing, an Uber, a wipeout): a beat of slow motion in what is drawn, a punch of the lens and
+   * a flash of the colour grade. The race itself never slows.
+   */
+  moment(big = 1): void {
+    if (!visuals.slowmo.on) return;
+    this.slowT = visuals.slowmo.time * big;
+    this.impact = Math.min(1, 0.6 + 0.4 * big);
+  }
+
   kick(amount: number): void {
     this.shake = Math.max(this.shake, amount);
   }
@@ -467,7 +494,14 @@ export class View {
   }
 
   render(dt: number): void {
+    // slow motion slows only what is drawn: particles, swaying, the animation clock (never the race)
+    if (this.slowT > 0) this.slowT -= dt;
+    const want = this.slowT > 0 && visuals.slowmo.on ? visuals.slowmo.scale : 1;
+    this.slowK += (want - this.slowK) * Math.min(1, dt * (want < this.slowK ? 30 : 8));
+    this.impact = Math.max(0, this.impact - dt * 2.6);
+    dt *= this.slowK;
     this.t += dt;
+    SNOW_U.uSparkleK.value = visuals.sparkle;
     // the wind on everyone's clothes: the speed of the rider the camera is on (a breeze in the Locker)
     CLOTH.uClothT.value = this.t;
     const fr0 = this.sim && !this.showroom ? this.sim.riders[this.follow] : null;
@@ -487,6 +521,14 @@ export class View {
     const snowC = COL.snow.set(th.snow);
     const boostC = COL.boost.set(th.accent2);
     const camP = this.camera.position;
+    // who is nearest the camera's rider (the tracks go to the nearest few)
+    {
+      const me = sim.riders[this.follow];
+      const d = sim.riders.map((o, i) => ({ i, d: me ? Math.abs(o.s - me.s) + Math.abs(o.x - me.x) : 0 }));
+      d.sort((a, b) => a.d - b.d);
+      this.ranks.length = 0;
+      d.forEach((e, k) => (this.ranks[e.i] = k));
+    }
     // riders
     sim.riders.forEach((r, i) => {
       const rv = this.riders[i];
@@ -665,15 +707,7 @@ export class View {
         rv.tag.position.set(m.root.position.x, m.root.position.y + 2.4, m.root.position.z);
         rv.tag.visible = this.camera.position.distanceToSquared(m.root.position) > 64;
       }
-      // snow spray off the edges when carving fast; sparks off rails; boost flames
-      if ((r.grounded && r.v > 8 && r.crash <= 0) || r.crash > 0) {
-        const k = Math.random() < 0.5 ? 0 : Math.min(2, Math.floor(r.v / 14 + Math.abs(r.lean) * 1.5 + (r.crash > 0 ? 2 : 0)));
-        for (let j = 0; j < k; j++) {
-          T.world(S - 0.6, X + (Math.random() - 0.5) * 0.8, gy + 0.1, tmp);
-          const side = -Math.sign(r.lean || 1);
-          this.spray.spawn(tmp.x, tmp.y, tmp.z, (Math.random() - 0.5) * 3 + side * Math.abs(r.lean) * 4 * Math.cos(yaw), 1.5 + Math.random() * 3, (Math.random() - 0.5) * 3, 0.3 + Math.random() * 0.3, snowC);
-        }
-      }
+      this.snowFx(i, r, rv, S, X, gy, yaw, onSnow, dt, d2);
       // (nothing trails behind a rider in the air: it would hide the trick from the camera)
       if (r.grind >= 0 && Math.random() < 0.8) {
         T.world(S, X, Y, tmp);
@@ -692,7 +726,9 @@ export class View {
     const fs0 = sim.riders[this.follow]?.s ?? this.camS;
     for (const sg of this.world.segments) {
       const on = sg.s1 > fs0 - 350 && sg.s0 < fs0 + 1150;
-      for (const o of sg.objs) o.visible = on;
+      // trees: the detailed ones close by, the light ones further off
+      const near = sg.s1 > fs0 - 120 && sg.s0 < fs0 + 420;
+      for (const o of sg.objs) o.visible = on && (o.userData.lod === undefined || (o.userData.lod === 'near') === near);
     }
     // item boxes spin and vanish while taken
     const gems = this.world.gems;
@@ -713,10 +749,15 @@ export class View {
     }
     this.drawProjectiles(sim);
     this.spray.update(dt, 9);
+    this.puffs.update(dt, 3.2, this.renderer.domElement.height);
+    this.trails.update(this.t);
     this.boostFx.update(dt, 4);
     this.sparks.update(dt, 4);
-    this.updateCamera(dt);
-    if (this.fall) {
+    this.updateCamera(dt / this.slowK);
+    const fr1 = sim.riders[this.follow];
+    this.streaks.update(dt / this.slowK, this.camera, fr1 && !this.attract ? fr1.v : 0);
+    if (this.fall) this.fall.visible = visuals.snowfall;
+    if (this.fall && this.fall.visible) {
       const p = this.fall.geometry.attributes.position as THREE.BufferAttribute;
       const a = p.array as Float32Array;
       const cp = this.camera.position;
@@ -782,6 +823,84 @@ export class View {
 
   /** 0-1: the flash of a big landing or a wipeout (drawn by the post-processing chain) */
   impact = 0;
+
+  /**
+   * What a rider does to the snow: carves a track into it, throws powder off the edges (more the faster and the harder
+   * the turn), and bursts it up on landing and in a wipeout.
+   */
+  private snowFx(i: number, r: RState, rv: RiderView, S: number, X: number, gy: number, yaw: number, onSnow: boolean, dt: number, d2: number): void {
+    const T = this.sim!.track;
+    const rd = rv.ride;
+    const yc = T.yawAt(S);
+    const fs = Math.sin(yc);
+    const fc = Math.cos(yc);
+    // the snow's height at a world point near the rider (from the ground formula, through the course's own frame)
+    const ground = (wx: number, wz: number) => {
+      const dx = wx - tmp2.x;
+      const dz = wz - tmp2.z;
+      return T.groundY(S + dx * fs + dz * fc, X - dx * fc + dz * fs);
+    };
+    T.world(S, X, gy, tmp2);
+    const near = d2 < 140 * 140;
+    const fx = Math.sin(yaw);
+    const fz = Math.cos(yaw);
+    if (visuals.preset.trails && i < 64) {
+      // the nearest riders only (by the preset's count), always the camera's own
+      const keep = i === this.follow || (near && this.trailRank(i) < visuals.preset.trailRiders);
+      const depth = Math.min(1, visuals.trail.depth * (0.55 + Math.abs(r.lean) * 0.7 + Math.min(1, r.v / 30) * 0.2));
+      this.trails.add(i, this.t, onSnow && keep, tmp2.x, tmp2.z, fx, fz, ground, depth, visuals.trail.width);
+    }
+    if (!near) {
+      rd.wasOn = onSnow || r.grind >= 0 || r.crash > 0;
+      rd.wasCrash = r.crash > 0;
+      return;
+    }
+    const k60 = Math.min(3, dt * 60);
+    const out = -Math.sign(r.lean || 1);
+    // across the course, to the outside of the turn
+    const ox = -fc * out;
+    const oz = fs * out;
+    if (onSnow && r.v > 7) {
+      const rate = (r.v / 30) * (0.35 + Math.abs(r.lean) * 2.4) * visuals.spray * k60;
+      let n = Math.floor(rate) + (Math.random() < rate % 1 ? 1 : 0);
+      while (n-- > 0) {
+        const back = 0.2 + Math.random() * 0.5;
+        const ex = tmp2.x - fx * back + ox * 0.25;
+        const ez = tmp2.z - fz * back + oz * 0.25;
+        const kick = 1.5 + Math.abs(r.lean) * 6 + Math.random() * 2;
+        this.puffs.spawn(ex, gy + 0.12, ez, fx * r.v * 0.5 + ox * kick + (Math.random() - 0.5) * 1.5, 1 + Math.random() * 2.5 + Math.abs(r.lean) * 2, fz * r.v * 0.5 + oz * kick + (Math.random() - 0.5) * 1.5, 0.45 + Math.random() * 0.45, 0.22, 1.1 + Math.random() * 0.8, 0.7);
+      }
+    }
+    // landing: a ring of snow thrown out, bigger the harder they came down
+    if (onSnow && !rd.wasOn && r.grind < 0) {
+      const hard = Math.min(1, Math.abs(rd.lastVy) / 18);
+      const n = Math.round((10 + hard * 34) * visuals.landPuff);
+      for (let j = 0; j < n; j++) {
+        const a = Math.random() * Math.PI * 2;
+        const sp = 2 + Math.random() * (3 + hard * 6);
+        this.puffs.spawn(tmp2.x + Math.cos(a) * 0.4, gy + 0.15, tmp2.z + Math.sin(a) * 0.4, fx * r.v * 0.6 + Math.cos(a) * sp, 1 + Math.random() * (2 + hard * 3), fz * r.v * 0.6 + Math.sin(a) * sp, 0.6 + Math.random() * 0.6, 0.35, 1.8 + hard * 1.6, 0.8);
+      }
+    }
+    // a wipeout: a cloud of snow, and more as they tumble
+    if (r.crash > 0) {
+      const first = !rd.wasCrash;
+      const n = first ? Math.round(55 * visuals.landPuff) : Math.random() < 0.6 * k60 ? 2 : 0;
+      for (let j = 0; j < n; j++) {
+        const a = Math.random() * Math.PI * 2;
+        const sp = first ? 2 + Math.random() * 7 : 1 + Math.random() * 2;
+        this.puffs.spawn(tmp2.x + (Math.random() - 0.5), gy + 0.2 + Math.random() * 0.6, tmp2.z + (Math.random() - 0.5), fx * r.v * 0.4 + Math.cos(a) * sp, 1 + Math.random() * 4, fz * r.v * 0.4 + Math.sin(a) * sp, 0.8 + Math.random() * 0.8, 0.45, 2.2, 0.85);
+      }
+    }
+    if (!onSnow && r.grind < 0) rd.lastVy = r.vy;
+    rd.wasOn = onSnow || r.grind >= 0 || r.crash > 0;
+    rd.wasCrash = r.crash > 0;
+  }
+
+  /** how many riders are closer to the camera's rider than this one (for the tracks budget), refreshed each frame */
+  private ranks: number[] = [];
+  private trailRank(i: number): number {
+    return this.ranks[i] ?? 99;
+  }
 
   private drawProjectiles(sim: Sim): void {
     const T = sim.track;
@@ -887,16 +1006,26 @@ export class View {
     this.camY += (wantY - this.camY) * Math.min(1, dt * (r.grounded ? 8 : 4));
     T.world(this.camS, this.camX, this.camY, tmp);
     cam.position.set(tmp.x, tmp.y, tmp.z);
-    if (this.shake > 0) {
-      cam.position.x += (Math.random() - 0.5) * this.shake;
-      cam.position.y += (Math.random() - 0.5) * this.shake;
-      this.shake = Math.max(0, this.shake - dt * 2.5);
+    // shake: smooth (layered waves, not random jumps), a knock that settles, plus a faint rumble at speed on the snow
+    {
+      const SH = visuals.shake;
+      const rumble = r.grounded && r.grind < 0 ? SH.speed * Math.max(0, Math.min(1, (r.v - 15) / 30)) : 0;
+      const a = (this.shake * 0.55 + rumble) * SH.amount;
+      if (a > 0) {
+        const t = this.t / Math.max(0.05, this.slowK);
+        cam.position.x += (Math.sin(t * 37.1) * 0.5 + Math.sin(t * 23.3 + 1.3) * 0.35 + Math.sin(t * 61.7) * 0.15) * a;
+        cam.position.y += (Math.sin(t * 41.9 + 0.7) * 0.5 + Math.sin(t * 19.1 + 2.1) * 0.35 + Math.sin(t * 57.3) * 0.15) * a;
+      }
+      this.shake = Math.max(0, this.shake - dt * SH.decay);
     }
     T.world(r.s + 7, r.x, r.y + 0.6, tmp);
     V2.set(tmp.x, tmp.y, tmp.z);
     cam.lookAt(V2);
-    const fov = 66 + Math.min(18, Math.max(0, r.v - 18) * 0.7) + (r.boosting || r.rocket > 0 ? 6 : 0);
-    cam.fov += (fov - cam.fov) * Math.min(1, dt * 3);
+    // the lens widens with speed (and a little more boosting); a big moment punches in
+    const CF = visuals.camera;
+    const sp = Math.max(0, Math.min(1, (r.v - CF.fovFrom) / Math.max(1, CF.fovFull - CF.fovFrom)));
+    const fov = CF.baseFov + (CF.maxFov - CF.baseFov) * sp + (r.boosting || r.rocket > 0 ? CF.boostFov : 0) - this.impact * 7;
+    cam.fov += (fov - cam.fov) * Math.min(1, dt * (this.impact > 0.05 ? 9 : CF.fovSmooth));
     cam.updateProjectionMatrix();
   }
 

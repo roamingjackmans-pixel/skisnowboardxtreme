@@ -3,12 +3,15 @@
 import * as THREE from 'three';
 import type { Theme } from '../data/courses';
 import { DS, rng, type Track } from '../game/track';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { mat } from './riderModel';
 import { fbm, ridged } from './noise';
 import { terrainY } from './terrain';
 import { OWN_HORIZON, sandTexture, themedScenery } from './themes';
 import { skyMaterial } from './atmosphere';
+import { rockify, tex } from './textures';
+import { spruceGeometry, treeMaterial } from './trees';
+import { visuals } from '../config/visuals';
 
 const tmp = { x: 0, y: 0, z: 0 };
 const C = new THREE.Color();
@@ -71,6 +74,27 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
       group.add(im);
       segOf(k * SEG).objs.push(im);
     }
+  };
+  /** the same, in a detailed version for the sections near the rider and a light one for those further off (the
+   * view swaps them by distance: userData.lod) */
+  const instancedLOD = (near: THREE.BufferGeometry, far: THREE.BufferGeometry, material: THREE.Material, items: { s: number; m: THREE.Matrix4 }[], shadows: boolean) => {
+    const by = new Map<number, THREE.Matrix4[]>();
+    for (const it of items) {
+      const k = Math.max(0, Math.floor(it.s / SEG));
+      if (!by.has(k)) by.set(k, []);
+      by.get(k)!.push(it.m);
+    }
+    for (const [k, list] of by)
+      for (const [geo, lod] of [[near, 'near'], [far, 'far']] as const) {
+        const im = new THREE.InstancedMesh(geo, material, list.length);
+        list.forEach((m, i) => im.setMatrixAt(i, m));
+        im.computeBoundingSphere();
+        im.receiveShadow = true;
+        im.castShadow = shadows && lod === 'near';
+        im.userData.lod = lod;
+        group.add(im);
+        segOf(k * SEG).objs.push(im);
+      }
   };
   const R = rng(T.course.seed + 7);
 
@@ -139,6 +163,7 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
     // colours from the shape: steep faces show rock, hollows are shaded, the course is clean snow
     const nrm = geo.attributes.normal;
     const col: number[] = [];
+    const rockW: number[] = [];
     for (let r = 0; r < rows; r++)
       for (let k = 0; k < nc; k++) {
         const v = r * nc + k;
@@ -156,6 +181,7 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
           // snow does not lie on steep rock: from about 40 degrees the mountain shows through
           const steep = Math.max(0, Math.min(1, (0.8 - up) / 0.22 + n1 * 0.35));
           C.lerp(rock, steep * 0.92);
+          rockW.push(sand ? 0 : steep * 0.92);
           C.lerp(shade, Math.max(0, hollow) * 0.35);
           C.multiplyScalar(1 + Math.min(0, hollow) * 0.05);
         } else {
@@ -163,10 +189,12 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
           // the ridge between two trails: its steep sides go rocky the same way
           const steep = Math.max(0, Math.min(1, (0.78 - up) / 0.25 + n1 * 0.3));
           if (steep > 0) C.lerp(rock, steep * 0.8);
+          rockW.push(sand ? 0 : steep * 0.8);
         }
         col.push(C.r, C.g, C.b);
       }
     geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.setAttribute('aRock', new THREE.Float32BufferAttribute(rockW, 1));
     const m = new THREE.Mesh(geo, snowMat);
     segOf(i0 * DS).objs.push(m);
     m.receiveShadow = true;
@@ -421,6 +449,7 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
   // ---------------------------------------------------------------- rocks, trees, ice in the way (merged)
   {
     const parts: THREE.BufferGeometry[] = [];
+    const treeParts: THREE.BufferGeometry[] = [];
     const o = new THREE.Object3D();
     const hazardRocks = [0, 1, 2].map((v) => rockGeometry(T.course.seed * 7 + v * 13, theme));
     for (const h of T.hazards) {
@@ -433,9 +462,14 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
         o.scale.set(h.r * 0.8, h.r * 2.2, h.r * 0.8);
         o.position.set(tmp.x, tmp.y + h.r * 1.2, tmp.z);
       } else if (h.kind === 1 && theme.decor === 'pines') {
-        g = pineGeometry().clone();
-        o.scale.setScalar(1.3);
-        o.position.set(tmp.x, tmp.y, tmp.z);
+        // a tree in the way: a full-size spruce
+        const tg = spruceGeometry(T.course.seed * 31 + treeParts.length, 1);
+        o.scale.setScalar(1.05);
+        o.rotation.set(0, R() * 6.28, 0);
+        o.position.set(tmp.x, tmp.y - 0.2, tmp.z);
+        o.updateMatrix();
+        treeParts.push(tg.applyMatrix4(o.matrix));
+        continue;
       } else {
         // a boulder in the way: the same broken stone as those beside the course, sat in the snow
         g = hazardRocks[Math.floor(R() * hazardRocks.length)].clone();
@@ -445,20 +479,28 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
       }
       o.updateMatrix();
       g = (g.index ? g.toNonIndexed() : g).applyMatrix4(o.matrix);
-      for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'color') g.deleteAttribute(k);
+      for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'color' && k !== 'normal') g.deleteAttribute(k);
       parts.push(g);
     }
     if (parts.length) {
       const g = mergeGeometries(parts);
-      g.computeVertexNormals();
-      group.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, emissive: theme.decor === 'ice' ? theme.accent2 : 0, emissiveIntensity: theme.decor === 'ice' ? 0.35 : 0 })));
+      const hm = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: theme.decor === 'ice', emissive: theme.decor === 'ice' ? theme.accent2 : 0, emissiveIntensity: theme.decor === 'ice' ? 0.35 : 0 });
+      if (theme.decor !== 'ice') rockify(hm, 2.2, 'smoothstep(0.85, 0.5, normalize(vRockN).y)');
+      group.add(new THREE.Mesh(g, hm));
+    }
+    if (treeParts.length) {
+      const tm = new THREE.Mesh(mergeGeometries(treeParts), treeMaterial());
+      tm.castShadow = visuals.preset.shadowMap > 0;
+      tm.receiveShadow = true;
+      group.add(tm);
     }
   }
 
   // ---------------------------------------------------------------- beside the course
   const themed = theme.decor === 'city' || theme.decor === 'anime' || theme.decor === 'food' || theme.decor === 'desert';
-  if (!themed) {
-  const decorGeo = theme.decor === 'pines' ? pineGeometry() : theme.decor === 'ice' ? new THREE.OctahedronGeometry(1, 0) : spireGeometry();
+  if (theme.decor === 'pines') forest(T, R, instancedLOD, theme);
+  else if (!themed) {
+  const decorGeo = theme.decor === 'ice' ? new THREE.OctahedronGeometry(1, 0) : spireGeometry();
   const decorMat = theme.decor === 'ice' ? new THREE.MeshLambertMaterial({ color: theme.accent2, emissive: theme.accent2, emissiveIntensity: 0.35, flatShading: true }) : new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
   const mats4: { s: number; m: THREE.Matrix4 }[] = [];
   for (let s = -40; s < T.length + 120; s += 3.2) {
@@ -600,7 +642,9 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
       }
     }
     // they take shadows but do not cast them
-    const rockMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
+    const rockMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 });
+    // photo rock on the sides; the snow lying on top stays clean
+    if (theme.decor !== 'ice') rockify(rockMat, 2.6, 'smoothstep(0.85, 0.5, normalize(vRockN).y)');
     variants.forEach((g, v) => instanced(g, rockMat, lists[v], true));
   }
 
@@ -958,22 +1002,40 @@ function snowNormal(): THREE.Texture {
  * ribs that fade out with distance before they can shimmer, and the seams between passes) and, on snow, the odd
  * crystal catching the light as you move.
  */
+/** shared by every snow material: the sun's direction in view space (for the glints) and the sparkle setting */
+export const SNOW_U = { uSunView: { value: new THREE.Vector3(0, 1, 0) }, uSparkleK: { value: 1 } };
+
 function snowMaterial(sand: boolean): THREE.MeshStandardMaterial {
+  // snow: photo-scanned bumps (CC0, ambientCG Snow010A) and roughness; sand keeps its own procedural grain
   const m = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: sand ? 0.97 : 0.74,
+    roughness: sand ? 0.97 : 1,
+    roughnessMap: sand ? null : tex('snow_rough'),
     metalness: 0,
     map: sand ? sandTexture() : snowTexture(),
-    normalMap: snowNormal(),
-    normalScale: new THREE.Vector2(sand ? 0.45 : 0.32, sand ? 0.45 : 0.32),
+    normalMap: sand ? snowNormal() : tex('snow_normal'),
+    normalScale: new THREE.Vector2(sand ? 0.45 : 0.75, sand ? 0.45 : 0.75),
   });
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uSparkle = { value: sand ? 0 : 1 };
+    sh.uniforms.uSunView = SNOW_U.uSunView;
+    sh.uniforms.uSparkleK = SNOW_U.uSparkleK;
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec3 aTrack;\nvarying vec3 vTrack;\nvarying vec3 vWorldPos;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvTrack = aTrack;\nvWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      .replace('#include <common>', '#include <common>\nattribute vec3 aTrack;\nattribute float aRock;\nvarying vec3 vTrack;\nvarying vec3 vWorldPos;\nvarying float vRockW;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvTrack = aTrack;\nvRockW = aRock;\nvWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    if (!sand)
+      // the photo's bumps at two scales (so they never visibly repeat), softer on the groomed course
+      sh.fragmentShader = sh.fragmentShader.replace(
+        '#include <normal_fragment_maps>',
+        THREE.ShaderChunk.normal_fragment_maps.replace(
+          'vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;',
+          `vec3 mapN = texture2D( normalMap, vNormalMapUv * 2.6 ).xyz * 2.0 - 1.0;
+          vec3 mapN2 = texture2D( normalMap, vNormalMapUv * 0.55 + vec2( 0.37, 0.71 ) ).xyz * 2.0 - 1.0;
+          mapN = vec3( ( mapN.xy * 0.65 + mapN2.xy ) * mix( 1.0, 0.45, vTrack.z ), mapN.z );`,
+        ) + '\n// normal maps done',
+      );
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vTrack;\nvarying vec3 vWorldPos;\nuniform float uSparkle;\nfloat snowHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vTrack;\nvarying vec3 vWorldPos;\nvarying float vRockW;\nuniform float uSparkle;\nuniform float uSparkleK;\nuniform vec3 uSunView;\nfloat snowHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }')
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
@@ -992,17 +1054,21 @@ function snowMaterial(sand: boolean): THREE.MeshStandardMaterial {
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
-        if (uSparkle > 0.0) {
-          // crystals glinting: a few tiny cells light up, and which ones changes with where you look from
+        if (uSparkle * uSparkleK > 0.0) {
+          // crystals glinting: a few tiny cells light up, and which ones changes with where you look from; they are
+          // brightest where the snow tips the sun's light towards you
           vec3 vd = normalize(vViewPosition);
           vec2 cell = floor(vWorldPos.xz * 22.0);
           float h = snowHash(cell + floor(vd.xy * 14.0));
-          float glint = step(0.9965, h) * clamp(normal.z, 0.0, 1.0);
-          float near = clamp(1.0 - length(vViewPosition) / 45.0, 0.0, 1.0);
-          totalEmissiveRadiance += vec3(0.9, 0.95, 1.0) * glint * near * 1.6;
+          float sunH = pow(max(dot(normal, normalize(uSunView - vd)), 0.0), 6.0);
+          float glint = step(0.9955, h) * clamp(normal.z, 0.0, 1.0) * (0.25 + sunH * 2.6) * (1.0 - vRockW);
+          float near = clamp(1.0 - length(vViewPosition) / 55.0, 0.0, 1.0);
+          totalEmissiveRadiance += vec3(0.9, 0.95, 1.0) * glint * near * 1.8 * uSparkleK;
         }`,
       );
   };
+  // cliffs and steep faces off the course: photo rock, projected from all sides
+  if (!sand) rockify(m, 7, 'vRockW');
   return m;
 }
 
@@ -1116,7 +1182,10 @@ function mountainRange(T: Track, theme: Theme, cx: number, cz: number, reach: nu
     cols.push(C.r, C.g, C.b);
   }
   geo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
-  const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, fog: false }));
+  const mm = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, fog: false });
+  // rock strata on the steep faces, seen from far away (big repeats)
+  rockify(mm, 320, 'smoothstep(0.8, 0.45, normalize(vRockN).y) * 0.55');
+  const m = new THREE.Mesh(geo, mm);
   m.frustumCulled = false;
   return m;
 }
@@ -1128,8 +1197,11 @@ function mountainRange(T: Track, theme: Theme, cx: number, cz: number, reach: nu
  */
 function rockGeometry(seed: number, theme: Theme): THREE.BufferGeometry {
   const R = rng(seed);
-  const base = new THREE.IcosahedronGeometry(1, 2);
-  const g = base.toNonIndexed();
+  // (welded, so the stone is smooth-shaded and its bumps stay joined; the photo's bumps add the fine cracks)
+  const base = new THREE.IcosahedronGeometry(1, 4);
+  base.deleteAttribute('normal');
+  base.deleteAttribute('uv');
+  const g = mergeVertices(base);
   const p = g.attributes.position;
   const o = [R() * 50, R() * 50, R() * 50];
   // displace each corner the same way wherever it appears (the faces stay joined)
@@ -1160,9 +1232,67 @@ function rockGeometry(seed: number, theme: Theme): THREE.BufferGeometry {
     const patch = fbm(x * 3 + o[1], z * 3 + y * 2, 2);
     if (patch > 0.25) C.lerp(darkC, Math.min(1, (patch - 0.25) * 2.5) * 0.6);
     // snow on what faces the sky
-    if (up > 0.5) C.lerp(snowC, Math.min(1, (up - 0.5) * 3.2));
+    if (up > 0.72) C.lerp(snowC, Math.min(1, (up - 0.72) * 4.5));
     cols.push(C.r, C.g, C.b);
   }
   g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
   return g;
+}
+
+/**
+ * The forest beside a pines course: spruces along the edges and up on the ridges between trails as before, and now a
+ * real forest further out, thickening with distance from the course (fewer on Low). Three tree variants, each with a
+ * light far-away version, and the near ones cast shadows.
+ */
+function forest(
+  T: Track,
+  R: () => number,
+  instancedLOD: (near: THREE.BufferGeometry, far: THREE.BufferGeometry, m: THREE.Material, items: { s: number; m: THREE.Matrix4 }[], shadows: boolean) => void,
+  theme: Theme,
+): void {
+  const dens = visuals.preset.scenery;
+  // (its own random numbers for thinning, so the trees that stay are in the same places at every quality)
+  const D = rng(T.course.seed * 3 + 11);
+  const V = 3;
+  const lists: { s: number; m: THREE.Matrix4 }[][] = [[], [], []];
+  const q = new THREE.Quaternion();
+  const e = new THREE.Euler();
+  const put = (s: number, x: number, sc: number) => {
+    T.world(s, x, terrainY(T, s, x), tmp);
+    q.setFromEuler(e.set((R() - 0.5) * 0.06, R() * 6.28, (R() - 0.5) * 0.06));
+    lists[Math.floor(R() * V)].push({ s, m: new THREE.Matrix4().compose(new THREE.Vector3(tmp.x, tmp.y - 0.25, tmp.z), q, new THREE.Vector3(sc, sc * (0.9 + R() * 0.25), sc)) });
+  };
+  // along the edges, as before
+  for (let s = -40; s < T.length + 120; s += 3.2)
+    for (const side of [-1, 1]) {
+      if (R() < 0.35) continue;
+      const off = 4 + Math.pow(R(), 1.6) * 52;
+      const sc = 0.55 + R() * 0.9;
+      if (D() > dens) continue;
+      put(s, side * (T.wAt(s) + off), sc);
+    }
+  // up on the ridges between trails
+  for (let s2 = 0; s2 < T.length; s2 += 4) {
+    const { c, I } = T.ridge(s2);
+    if (I < 4 || R() < 0.45) continue;
+    const x = c + (R() - 0.5) * I * 0.9;
+    const sc = 0.6 + R() * 0.7;
+    if (D() > dens) continue;
+    put(s2, x, sc);
+  }
+  // the forest proper, out past the edge trees, in loose clumps
+  for (let s = -60; s < T.length + 160; s += 5.5)
+    for (const side of [-1, 1]) {
+      const clump = 0.5 + 0.5 * Math.sin(s * 0.021 + side * 1.7) * Math.sin(s * 0.0073 + 2.1);
+      const n = Math.round(1 + clump * 3);
+      for (let k = 0; k < n; k++) {
+        if (D() > dens * 0.9) continue;
+        const off = 30 + Math.pow(R(), 0.8) * 110;
+        put(s + R() * 5.5, side * (T.wAt(s) + off), 0.7 + R() * 0.9);
+      }
+    }
+  const snowy = theme.snowfall > 0 ? 1 : 0.5;
+  const mat = treeMaterial();
+  const shadows = visuals.preset.shadowMap > 0 && visuals.quality !== 'low';
+  for (let v = 0; v < V; v++) if (lists[v].length) instancedLOD(spruceGeometry(T.course.seed * 17 + v * 101, 1, snowy), spruceGeometry(T.course.seed * 17 + v * 101, 0.45, snowy), mat, lists[v], shadows);
 }
