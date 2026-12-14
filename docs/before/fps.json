@@ -1,0 +1,50 @@
+[
+  {
+    "shot": "sunpeak",
+    "fps": 60,
+    "p95": 16.7,
+    "preset": null,
+    "scale": 0.85,
+    "errors": []
+  },
+  {
+    "shot": "sunpeak-late",
+    "fps": 60,
+    "p95": 16.7,
+    "preset": null,
+    "scale": 0.85,
+    "errors": []
+  },
+  {
+    "shot": "aurora",
+    "fps": 60,
+    "p95": 16.7,
+    "preset": null,
+    "scale": 0.85,
+    "errors": []
+  },
+  {
+    "shot": "magma",
+    "fps": 59,
+    "p95": 16.8,
+    "preset": null,
+    "scale": 0.85,
+    "errors": []
+  },
+  {
+    "shot": "sakura",
+    "fps": 60,
+    "p95": 16.7,
+    "preset": null,
+    "scale": 0.85,
+    "errors": []
+  },
+  {
+    "shot": "phone",
+    "fps": 60,
+    "p95": 16.7,
+    "preset": null,
+    "scale": 0.85,
+    "errors": []
+  }
+]
