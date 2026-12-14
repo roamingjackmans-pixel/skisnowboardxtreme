@@ -19,12 +19,17 @@ import { Tutorial } from './ui/tutorial';
 import { playCarnage, type CarnageRow } from './ui/carnage';
 import { smoothProxies } from './net/sync';
 import { View } from './render/view';
+import { applyQuality, autoQuality, saveQuality, savedQuality, startQuality, type Quality } from './config/visuals';
 import { bookPct, courseUnlocked, renameRider, riderName, gearUnlocked, loadout, MAX_PER_STAT, outfitUnlocked, POINT_VALUE, profile, riderGolds, riderUnlocked, save, totalGolds, upgradePoints, upgrades, upgradeStats, looksFor, uberOrderFor, setUberButton, uberChoices, takeOffUber } from './save';
 import { fmtTime, Hud } from './ui/hud';
 
 const canvas = document.getElementById('gl') as HTMLCanvasElement;
 const ui = document.getElementById('ui') as HTMLDivElement;
+// the graphics preset for this device (or the player's own pick) before the renderer starts
+applyQuality(startQuality());
 const view = new View(canvas);
+// dev builds: the look-tuning panel (press `)
+if (import.meta.env.DEV) void import('./render/devpanel').then(({ devPanel }) => devPanel((q) => view.setQuality(q), () => view.refreshLights()));
 const hud = new Hud(ui);
 hud.show(false);
 const online = new Online();
@@ -586,7 +591,21 @@ function settingsScreen(): void {
       <label>Music</label><input type="range" min="0" max="1" step="0.05" id="sm" value="${settings.music}">
       <label>Sound effects</label><input type="range" min="0" max="1" step="0.05" id="ss" value="${settings.sfx}">
       <label>Announcer voice</label><div class="toggle" id="sv"></div>
+      <label>Graphics</label><div class="toggle" id="sg"></div>
+      <div style="font-size:12px;opacity:0.7;margin-top:4px">Low for older phones · High for gaming PCs · Auto picks for this device</div>
     </div>`);
+  const sg = d.querySelector('#sg') as HTMLElement;
+  const drawG = () => {
+    const cur = savedQuality();
+    sg.innerHTML = (['auto', 'low', 'medium', 'high'] as const).map((q) => `<button class="${cur === q ? 'on' : ''}" data-q="${q}">${q === 'auto' ? `Auto (${autoQuality()})` : q}</button>`).join('');
+    on(sg, 'button', (b) => {
+      const q = b.dataset.q as Quality | 'auto';
+      saveQuality(q);
+      view.setQuality(startQuality());
+      drawG();
+    });
+  };
+  drawG();
   const sv = d.querySelector('#sv') as HTMLElement;
   const drawV = () => {
     sv.innerHTML = `<button class="${settings.voice ? 'on' : ''}" data-v="1">On</button><button class="${!settings.voice ? 'on' : ''}" data-v="0">Off</button>`;

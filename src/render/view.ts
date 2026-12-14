@@ -8,6 +8,8 @@ import { buildWorld, type WorldBits } from './world';
 import { mat, RiderModel, setEnvMap } from './riderModel';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { avalancheLook, beastLook, boostColor, cometLook, mineLook, paradeLook, shieldColor, snowballLook, type Beast } from './cosmetics';
+import { applyQuality, visuals, type Quality } from '../config/visuals';
+import type { PostFX } from './post';
 
 const tmp = { x: 0, y: 0, z: 0 };
 const VA = new THREE.Vector3();
@@ -176,14 +178,22 @@ export class View {
   scale = 1;
   private frameTimes: number[] = [];
   private t = 0;
+  /** the quality preset in use (config/visuals.ts) */
+  get quality(): Quality {
+    return visuals.quality;
+  }
+  /** the post-processing chain (Medium and High), loaded on demand */
+  post: PostFX | null = null;
+  /** how long the last frame took to draw (ms, CPU side), for the stats corner */
+  drawMs = 0;
+  private statsEl: HTMLDivElement | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(1.5, window.devicePixelRatio || 1));
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     // filmic light: soft highlights on the snow, rich colours in the shade
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.14;
+    this.renderer.toneMappingExposure = visuals.exposure;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     // a soft studio to reflect, for metal only
@@ -194,33 +204,103 @@ export class View {
     this.hemi = new THREE.HemisphereLight(0xffffff, 0x445566, 1.1);
     // real shadows, in a box that follows the camera's rider
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(2048, 2048);
     const sc = this.sun.shadow.camera;
-    sc.left = -28;
-    sc.right = 28;
-    sc.top = 28;
-    sc.bottom = -28;
     sc.near = 1;
-    sc.far = 160;
-    this.sun.shadow.bias = -0.0006;
-    this.sun.shadow.normalBias = 0.03;
+    sc.far = 200;
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.04;
     this.scene.add(this.sun, this.hemi, this.sun.target);
     this.scene.add(this.spray.pts, this.sparks.pts, this.boostFx.pts);
-    this.resize();
+    this.setQuality(visuals.quality);
     window.addEventListener('resize', () => this.resize());
+    // phones: the new size only settles a moment after turning
+    window.addEventListener('orientationchange', () => setTimeout(() => this.resize(), 250));
+    window.visualViewport?.addEventListener('resize', () => this.resize());
+  }
+
+  /** switch the quality preset: resolution, shadows, post-processing, particles (scenery density from the next course) */
+  setQuality(q: Quality): void {
+    applyQuality(q);
+    const p = visuals.preset;
+    const sh = this.sun.shadow;
+    const shadows = p.shadowMap > 0;
+    const changed = this.renderer.shadowMap.enabled !== shadows;
+    this.renderer.shadowMap.enabled = shadows;
+    this.sun.castShadow = shadows;
+    if (shadows && sh.mapSize.x !== p.shadowMap) {
+      sh.mapSize.set(p.shadowMap, p.shadowMap);
+      sh.map?.dispose();
+      sh.map = null;
+    }
+    const sc = sh.camera;
+    sc.left = sc.bottom = -p.shadowBox;
+    sc.right = sc.top = p.shadowBox;
+    sc.updateProjectionMatrix();
+    this.scale = 1;
+    this.frameTimes.length = 0;
+    this.resize();
+    // every material's shaders know whether shadows are on
+    if (changed)
+      this.scene.traverse((o) => {
+        const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+        if (Array.isArray(m)) m.forEach((x) => (x.needsUpdate = true));
+        else if (m) m.needsUpdate = true;
+      });
+    this.syncPost();
+  }
+
+  /** load, rebuild or drop the post-processing chain to match the preset */
+  private postWant = '';
+  private syncPost(): void {
+    const p = visuals.preset;
+    if (!p.post) {
+      this.post?.dispose();
+      this.post = null;
+      this.postWant = '';
+      return;
+    }
+    void import('./post').then(({ PostFX }) => {
+      const key = PostFX.keyOf(visuals.preset);
+      if (!visuals.preset.post || key === this.postWant) return;
+      this.postWant = key;
+      this.post?.dispose();
+      this.post = new PostFX(this.renderer, this.scene, this.camera, visuals.preset);
+      this.post.setSize(window.innerWidth, window.innerHeight);
+    });
   }
 
   resize(): void {
     const w = window.innerWidth;
     const h = window.innerHeight;
+    this.renderer.setPixelRatio(Math.min(visuals.preset.maxPixelRatio, window.devicePixelRatio || 1) * this.scale);
     this.renderer.setSize(w, h, false);
-    this.renderer.setPixelRatio(Math.min(1.5, window.devicePixelRatio || 1) * this.scale);
+    this.post?.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
 
+  /** the corner readout of frame time (visuals.stats) */
+  private drawStats(frameMs: number): void {
+    if (!visuals.stats) {
+      if (this.statsEl) this.statsEl.style.display = 'none';
+      return;
+    }
+    if (!this.statsEl) {
+      const d = document.createElement('div');
+      d.style.cssText = 'position:fixed;left:6px;bottom:6px;z-index:60;font:12px monospace;color:#fff;background:rgba(0,0,0,0.55);padding:3px 6px;border-radius:4px;pointer-events:none';
+      document.body.appendChild(d);
+      this.statsEl = d;
+    }
+    this.statsEl.style.display = '';
+    const info = this.renderer.info.render;
+    this.statsEl.textContent = `${visuals.quality} · frame ${frameMs.toFixed(1)} ms · draw ${this.drawMs.toFixed(1)} ms · x${this.scale.toFixed(2)} · ${info.calls} calls · ${Math.round(info.triangles / 1000)}k tris`;
+  }
+
   /** drop the pixel ratio when frames run long; raise it again when there is room */
   adapt(frameMs: number): void {
+    this.drawStats(frameMs);
+    // (a one-off hitch, building a course or compiling shaders, says nothing about the steady frame rate)
+    if (frameMs > 90) return;
     this.frameTimes.push(frameMs);
     if (this.frameTimes.length < 90) return;
     const avg = this.frameTimes.reduce((a, b) => a + b, 0) / this.frameTimes.length;
@@ -281,8 +361,7 @@ export class View {
     this.hemi.color.set(th.ambient);
     // light bounced up off the snow: bright, a little blue (shaded snow stays luminous, not grey)
     this.hemi.groundColor.set(th.snowShade).lerp(COL.white, th.surface === 'sand' ? 0.2 : 0.45);
-    this.sun.intensity = 3.0;
-    this.hemi.intensity = 1.0;
+    this.refreshLights();
     for (const r of sim.riders) {
       const model = new RiderModel(r.rider, r.outfit, r.gear, r.looks);
       this.scene.add(model.root);
@@ -335,6 +414,18 @@ export class View {
     }
   }
 
+  /** light strengths and fog from config/visuals.ts (on loading a course, and live from the dev panel) */
+  refreshLights(): void {
+    this.sun.intensity = visuals.sun;
+    this.hemi.intensity = visuals.hemi;
+    const th = this.sim?.course.theme;
+    const f = this.scene.fog;
+    if (th && f instanceof THREE.Fog) {
+      f.near = th.fogNear / visuals.fog;
+      f.far = th.fogFar / visuals.fog;
+    }
+  }
+
   kick(amount: number): void {
     this.shake = Math.max(this.shake, amount);
   }
@@ -364,7 +455,7 @@ export class View {
       return;
     }
     if (!sim || !this.world) {
-      this.renderer.render(this.scene, this.camera);
+      this.draw(dt);
       return;
     }
     const T = sim.track;
@@ -597,9 +688,41 @@ export class View {
     const fr = sim.riders[this.follow];
     if (fr) T.world(fr.s + 6, fr.x, fr.y, tmp);
     else T.world(this.camS, this.camX, this.camY, tmp);
-    this.sun.target.position.set(tmp.x, tmp.y, tmp.z);
-    this.sun.position.set(tmp.x, tmp.y, tmp.z).add(V.set(...th.sunDir).normalize().multiplyScalar(80));
+    this.placeSun(tmp.x, tmp.y, tmp.z, th.sunDir);
+    this.draw(dt);
+  }
+
+  /**
+   * The sun and its shadow box over a point. The box moves in whole shadow-map texels (in the light's own frame), so
+   * the shadow edges stay still as the rider moves instead of crawling.
+   */
+  private placeSun(x: number, y: number, z: number, dir: [number, number, number]): void {
+    const p = visuals.preset;
+    const d = V.set(...dir).normalize();
+    if (p.shadowMap > 0) {
+      const texel = (2 * p.shadowBox) / p.shadowMap;
+      // the light's frame, as its shadow camera sees it (looking from d towards the target, y up)
+      Q.setFromRotationMatrix(M.lookAt(d, V2.set(0, 0, 0), this.sun.shadow.camera.up));
+      S.set(x, y, z).applyQuaternion(Q.invert());
+      Q.invert();
+      S.x = Math.round(S.x / texel) * texel;
+      S.y = Math.round(S.y / texel) * texel;
+      S.applyQuaternion(Q);
+      x = S.x;
+      y = S.y;
+      z = S.z;
+      d.set(...dir).normalize();
+    }
+    this.sun.target.position.set(x, y, z);
+    this.sun.position.set(x, y, z).addScaledVector(d, 90);
+  }
+
+  /** the frame itself: through the post-processing chain when it is on, else straight to the screen */
+  private draw(dt: number): void {
+    const t0 = performance.now();
+    this.renderer.toneMappingExposure = visuals.exposure;
     this.renderer.render(this.scene, this.camera);
+    this.drawMs = performance.now() - t0;
   }
 
   private drawProjectiles(sim: Sim): void {
@@ -822,7 +945,7 @@ export class View {
       // boots on the stand, so the board or skis sit on top of it rather than inside it
       m.root.position.y = 0.14;
     }
-    this.renderer.render(this.scene, cam);
+    this.draw(dt);
   }
 }
 

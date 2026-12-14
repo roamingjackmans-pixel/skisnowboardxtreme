@@ -12,12 +12,15 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "n8ao": "^1.10.3",
+    "postprocessing": "^6.39.6",
     "socket.io-client": "^4.8.4",
     "three": "^0.187.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "@types/three": "^0.187.0",
+    "lil-gui": "^0.21.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vitest": "^5.1.2"
