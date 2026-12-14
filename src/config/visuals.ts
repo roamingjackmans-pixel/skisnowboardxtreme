@@ -58,9 +58,9 @@ export const visuals = {
   /** the sun's strength */
   sun: 3.0,
   /** sky light from above / snow light from below */
-  hemi: 0.75,
+  hemi: 0.5,
   /** how much the sky itself lights and reflects in everything (image-based light) */
-  skyLight: 0.55,
+  skyLight: 0.45,
   /** sun direction and tint: the course's own, or a time of day (snow courses only) */
   timeOfDay: 'course' as TimeOfDay,
 

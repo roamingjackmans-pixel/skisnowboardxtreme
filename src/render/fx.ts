@@ -209,7 +209,9 @@ const puffVert = /* glsl */ `
     vSeed = fract(position.x * 3.17 + position.z * 1.31);
     vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * mvPosition;
-    gl_PointSize = aSize * uScale / max(0.5, -mvPosition.z);
+    // (a puff right at the lens would fill the screen: those close by fade out, and none grows past a size)
+    vAlpha *= smoothstep(2.0, 9.0, -mvPosition.z);
+    gl_PointSize = min(aSize * uScale / max(0.5, -mvPosition.z), 220.0);
     #include <fog_vertex>
   }`;
 const puffFrag = /* glsl */ `

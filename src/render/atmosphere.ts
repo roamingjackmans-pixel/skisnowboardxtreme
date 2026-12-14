@@ -79,11 +79,17 @@ export function skyColour(hex: number, out = new THREE.Color()): THREE.Color {
 
 /** the sky dome's shader: the gradient, haze along the horizon in the fog's colour, and a glow round the sun */
 export function skyMaterial(th: Theme): THREE.ShaderMaterial {
+  const oct = visuals.quality === 'low' ? 4 : 6;
   return new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
+    defines: { OCT: oct },
     uniforms: {
+      uT: { value: 0 },
+      // how much of the sky is cloud (more on a snowy day, few at night), and their colour in the sun
+      cover: { value: th.stars ? 0.62 : th.snowfall > 0 ? 0.42 : 0.5 },
+      cloudCol: { value: skyColour(th.cloud ?? (th.decor === 'lava' ? 0xffb08a : th.decor === 'ice' ? 0x56679e : 0xffffff)) },
       top: { value: skyColour(th.skyTop) },
       bottom: { value: skyColour(th.skyBottom) },
       haze: { value: skyColour(th.fog) },
@@ -94,14 +100,43 @@ export function skyMaterial(th: Theme): THREE.ShaderMaterial {
     vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
     fragmentShader: `
       uniform vec3 top; uniform vec3 bottom; uniform vec3 haze; uniform vec3 sunDir; uniform vec3 sunCol; uniform float glow;
+      uniform float uT; uniform float cover; uniform vec3 cloudCol;
       varying vec3 vP;
+      float hash2(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p); vec2 f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash2(i), hash2(i + vec2(1.0, 0.0)), u.x), mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), u.x), u.y);
+      }
+      float cfbm(vec2 p) {
+        float a = 0.5; float s = 0.0; mat2 m = mat2(1.6, 1.2, -1.2, 1.6);
+        for (int i = 0; i < OCT; i++) { s += a * vnoise(p); p = m * p; a *= 0.5; }
+        return s;
+      }
       void main(){
         vec3 d = normalize(vP);
-        float h = clamp(d.y * 1.6 + 0.25, 0.0, 1.0);
-        vec3 c = mix(bottom, top, pow(h, 0.8));
+        // the sky's own colour: deep overhead, paling towards the horizon (more air to look through)
+        float h = clamp(d.y, 0.0, 1.0);
+        // (overhead a touch less saturated than the theme's colour, as a real zenith is)
+        vec3 topC = mix(top, vec3(dot(top, vec3(0.3, 0.55, 0.15))), 0.22);
+        vec3 c = mix(bottom, topC, 1.0 - pow(1.0 - h, 3.2));
+        float s = max(dot(d, sunDir), 0.0);
+        // clouds: a layer of cumulus and wisps high up, drifting; each lit from the sun's side, grey beneath,
+        // silver at the edges near the sun, thinning into the haze towards the horizon
+        if (d.y > 0.0) {
+          vec2 uv = d.xz / (d.y + 0.1) * 1.1 + vec2(uT * 0.006, uT * 0.0025);
+          float n = cfbm(uv);
+          float wisp = cfbm(uv * 3.1 + 7.0) * 0.35;
+          float dens = smoothstep(cover, cover + 0.22, n + wisp * 0.4 - 0.12);
+          // light reaching in from the sun's side: less cloud above that way means brighter
+          float n2 = cfbm(uv + sunDir.xz * 0.18 / (sunDir.y + 0.3));
+          float lit = clamp(1.0 - (n2 - n) * 3.5 - dens * 0.25, 0.2, 1.0);
+          vec3 shadowC = mix(bottom, top, 0.35) * 0.62 + cloudCol * 0.18;
+          vec3 cc = mix(shadowC, cloudCol * 1.04, lit) + sunCol * pow(s, 10.0) * (1.0 - dens) * 0.9;
+          float fade = smoothstep(0.0, 0.18, d.y);
+          c = mix(c, cc, dens * fade);
+        }
         // haze: the band just over the horizon fades into the fog's colour, so the far snow meets the sky softly
         c = mix(c, haze, pow(1.0 - clamp(d.y * 3.0 + 0.12, 0.0, 1.0), 2.2) * 0.8);
-        float s = max(dot(d, sunDir), 0.0);
         c += sunCol * (pow(s, 6.0) * 0.18 + pow(s, 48.0) * 0.45 + pow(s, 600.0) * 2.5) * glow;
         gl_FragColor = vec4(c, 1.0);
         #include <tonemapping_fragment>

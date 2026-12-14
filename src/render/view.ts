@@ -874,7 +874,8 @@ export class View {
         const ex = tmp2.x - fx * back + ox * 0.25;
         const ez = tmp2.z - fz * back + oz * 0.25;
         const kick = 1.5 + Math.abs(r.lean) * 6 + Math.random() * 2;
-        this.puffs.spawn(ex, gy + 0.12, ez, fx * r.v * 0.5 + ox * kick + (Math.random() - 0.5) * 1.5, 1 + Math.random() * 2.5 + Math.abs(r.lean) * 2, fz * r.v * 0.5 + oz * kick + (Math.random() - 0.5) * 1.5, 0.45 + Math.random() * 0.45, 0.22, 1.1 + Math.random() * 0.8, 0.7);
+        // (thrown out sideways off the edge and soon falling, not carried along round the rider)
+        this.puffs.spawn(ex, gy + 0.12, ez, fx * r.v * 0.22 + ox * kick + (Math.random() - 0.5) * 1.5, 1 + Math.random() * 2.5 + Math.abs(r.lean) * 2, fz * r.v * 0.22 + oz * kick + (Math.random() - 0.5) * 1.5, 0.35 + Math.random() * 0.35, 0.2, 0.8 + Math.random() * 0.6, 0.45);
       }
     }
     // landing: a ring of snow thrown out, bigger the harder they came down

@@ -11,6 +11,7 @@ import { OWN_HORIZON, sandTexture, themedScenery } from './themes';
 import { skyMaterial } from './atmosphere';
 import { rockify, tex } from './textures';
 import { spruceGeometry, treeMaterial } from './trees';
+import { ROCK_KINDS, rockGeometry } from './rocks';
 import { visuals } from '../config/visuals';
 
 const tmp = { x: 0, y: 0, z: 0 };
@@ -102,7 +103,8 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
   // The course itself is exactly the ground the riders ride (the formula in game/track.ts), groomed into corduroy. Off
   // it, the mountainside: real relief that grows the further out you look, rock wherever it is too steep for snow to
   // lie, and the hollows a little bluer, as shaded snow is.
-  const cols = [-130, -100, -72, -50, -34, -22, -14, -8.5, -5, -3, -1.6, -0.6];
+  // (finer out past the fence, so the drifts and gullies there have the shape they should)
+  const cols = [-142, -127, -113, -100, -89, -79, -70, -62, -55, -49, -43.5, -38, -33, -28.5, -24, -20, -16, -12.5, -9.5, -7, -5, -3, -1.6, -0.6];
   const inner = 30;
   const snow = new THREE.Color(theme.snow);
   const shade = new THREE.Color(theme.snowShade);
@@ -128,22 +130,33 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
       for (let k = 0; k <= inner; k++) xs.push(-w + (2 * w * k) / inner);
       for (let k = cols.length - 1; k >= 0; k--) xs.push(w - cols[k]);
       nc = xs.length;
-      xs.forEach((x) => {
+      // the texture runs along the course and across the ground by distance over the surface (not straight across),
+      // so a steep wall gets as much detail as the flat and nothing is stretched
+      const rowStart = pos.length / 3;
+      const mid = cols.length + inner / 2;
+      let arc = 0;
+      xs.forEach((x, k) => {
         // the course is exactly the ground the riders ride; past the fence, the mountainside's own relief (terrain.ts)
         const out = Math.abs(x) - w;
         const y = terrainY(T, s, x);
         T.world(s, x, y, tmp);
+        if (k > 0) {
+          const q = (rowStart + k - 1) * 3;
+          arc += Math.hypot(tmp.x - pos[q], tmp.y - pos[q + 1], tmp.z - pos[q + 2]);
+        }
         pos.push(tmp.x, tmp.y, tmp.z);
         ys.push(y);
         xsAll.push(x);
-        // the detail texture runs along the course (so the grooming lines run downhill)
-        uv.push(x / 7, s / 7);
+        uv.push(arc / 7, s / 7);
         // groomed: the course itself, not its edges, the ridge between trails or anything outside
         const { c: rc, I } = T.ridge(s);
         const onRidge = I > 1.5 && Math.abs(x - rc) < I * 0.85;
         const groom = sand || out > -1.5 || onRidge ? 0 : Math.min(1, (-out - 1.5) / 3);
         trk.push(x, s, groom);
       });
+      // (measured from the middle of the course, so the rows line up)
+      const a0 = uv[(rowStart + mid) * 2];
+      for (let k = 0; k < nc; k++) uv[(rowStart + k) * 2] -= a0;
     }
     const rows = i1 - i0 + 1;
     for (let r = 0; r < rows - 1; r++)
@@ -185,9 +198,11 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
           C.lerp(shade, Math.max(0, hollow) * 0.35);
           C.multiplyScalar(1 + Math.min(0, hollow) * 0.05);
         } else {
-          C.copy(snow).lerp(shade, (out > -3 ? 0.28 : 0.05) + 0.05 * n1 + Math.max(0, hollow) * 0.25);
-          // the ridge between two trails: its steep sides go rocky the same way
-          const steep = Math.max(0, Math.min(1, (0.78 - up) / 0.25 + n1 * 0.3));
+          C.copy(snow).lerp(shade, (out > -3 ? 0.12 : 0.04) + 0.05 * n1 + Math.max(0, hollow) * 0.14);
+          // the ridge between two trails: its steep sides go rocky the same way (the course's own banks are packed snow)
+          const { c: rc, I } = T.ridge(s);
+          const ridgeK = I > 1.5 ? Math.max(0, Math.min(1, (I * 0.85 + 1 - Math.abs(x - rc)) / 1.5)) : 0;
+          const steep = Math.max(0, Math.min(1, (0.78 - up) / 0.25 + n1 * 0.3)) * ridgeK;
           if (steep > 0) C.lerp(rock, steep * 0.8);
           rockW.push(sand ? 0 : steep * 0.8);
         }
@@ -201,28 +216,68 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
     group.add(m);
   }
 
-  // course edge: a line of fence posts with a coloured net
+  // course edge: a race fence. Thin poles every 8 m, a knotted mesh net hung between them on a top rope, sagging a
+  // little between poles and following the snow at its foot, with a solid webbing band along the top
   {
     const posts: THREE.Matrix4[] = [];
     const netPos: number[] = [];
+    const netUv: number[] = [];
+    const bandPos: number[] = [];
+    const SUB = 6;
+    const NET_H = 1.15;
+    const q = new THREE.Quaternion();
+    const one = new THREE.Vector3(1, 1, 1);
     for (const side of [-1, 1]) {
+      let along = 0;
       let prev: THREE.Vector3 | null = null;
       for (let s = 0; s < T.length + 40; s += 8) {
         const x = side * (T.wAt(s) + 2.4);
         T.world(s, x, terrainY(T, s, x), tmp);
         const p = new THREE.Vector3(tmp.x, tmp.y, tmp.z);
-        posts.push(new THREE.Matrix4().makeTranslation(p.x, p.y + 0.6, p.z));
-        if (prev) netPos.push(prev.x, prev.y + 0.3, prev.z, p.x, p.y + 0.3, p.z, p.x, p.y + 1.0, p.z, prev.x, prev.y + 0.3, prev.z, p.x, p.y + 1.0, p.z, prev.x, prev.y + 1.0, prev.z);
+        posts.push(new THREE.Matrix4().compose(new THREE.Vector3(p.x, p.y + 0.62, p.z), q.identity(), one));
+        if (prev) {
+          const s0 = s - 8;
+          for (let k = 0; k < SUB; k++) {
+            const pts: number[][] = [];
+            for (const t of [k / SUB, (k + 1) / SUB]) {
+              const ss = s0 + 8 * t;
+              const xx = side * (T.wAt(ss) + 2.4);
+              T.world(ss, xx, terrainY(T, ss, xx), tmp);
+              // the top rope sags between the poles
+              const sag = 4 * t * (1 - t) * 0.14;
+              pts.push([tmp.x, tmp.y + 0.05, tmp.z, tmp.y + NET_H - sag, along + 8 * t]);
+            }
+            const [a, b] = pts;
+            const quad = (y0a: number, y1a: number, y0b: number, y1b: number, out: number[], uvOut?: number[]) => {
+              out.push(a[0], y0a, a[2], b[0], y0b, b[2], b[0], y1b, b[2], a[0], y0a, a[2], b[0], y1b, b[2], a[0], y1a, a[2]);
+              if (uvOut) {
+                const U = 0.6;
+                uvOut.push(a[4] / U, (y0a - a[1]) / U, b[4] / U, (y0b - b[1]) / U, b[4] / U, (y1b - b[1]) / U, a[4] / U, (y0a - a[1]) / U, b[4] / U, (y1b - b[1]) / U, a[4] / U, (y1a - a[1]) / U);
+              }
+            };
+            quad(a[1], a[3] - 0.07, b[1], b[3] - 0.07, netPos, netUv);
+            quad(a[3] - 0.07, a[3], b[3] - 0.07, b[3], bandPos);
+          }
+        }
+        along += 8;
         prev = p;
       }
     }
-    const pm = new THREE.InstancedMesh(new THREE.BoxGeometry(0.12, 1.2, 0.12), mat(0x333333), posts.length);
+    const pm = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.022, 0.028, 1.3, 7), new THREE.MeshStandardMaterial({ color: 0x2b2d31, roughness: 0.5, metalness: 0.3 }), posts.length);
     posts.forEach((m, i) => pm.setMatrixAt(i, m));
     group.add(pm);
     const ng = new THREE.BufferGeometry();
     ng.setAttribute('position', new THREE.Float32BufferAttribute(netPos, 3));
+    ng.setAttribute('uv', new THREE.Float32BufferAttribute(netUv, 2));
     ng.computeVertexNormals();
-    group.add(new THREE.Mesh(ng, new THREE.MeshBasicMaterial({ color: theme.accent, transparent: true, opacity: 0.55, side: THREE.DoubleSide, fog: true })));
+    // (see-through mesh: far away it blends into a soft coloured band, as a real net does)
+    const net = new THREE.Mesh(ng, new THREE.MeshStandardMaterial({ color: theme.accent, map: netTexture(), transparent: true, depthWrite: false, side: THREE.DoubleSide, roughness: 0.85 }));
+    net.renderOrder = 2;
+    group.add(net);
+    const bg = new THREE.BufferGeometry();
+    bg.setAttribute('position', new THREE.Float32BufferAttribute(bandPos, 3));
+    bg.computeVertexNormals();
+    group.add(new THREE.Mesh(bg, new THREE.MeshStandardMaterial({ color: new THREE.Color(theme.accent).multiplyScalar(0.7), side: THREE.DoubleSide, roughness: 0.7 })));
   }
 
   // ---------------------------------------------------------------- ramps (all in one mesh)
@@ -451,7 +506,7 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
     const parts: THREE.BufferGeometry[] = [];
     const treeParts: THREE.BufferGeometry[] = [];
     const o = new THREE.Object3D();
-    const hazardRocks = [0, 1, 2].map((v) => rockGeometry(T.course.seed * 7 + v * 13, theme));
+    const hazardRocks = [0, 1, 2].map((v) => rockGeometry(T.course.seed * 7 + v * 13, theme, 3));
     for (const h of T.hazards) {
       T.world(h.s, h.x, terrainY(T, h.s, h.x), tmp);
       let g: THREE.BufferGeometry;
@@ -581,7 +636,6 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
     return true;
   };
   const mtnMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, fog: false });
-  const peaks = [0, 1, 2].map((v) => peakGeometry(T.course.seed * 13 + v, theme));
   if (themed)
     themedScenery({
       T,
@@ -621,16 +675,33 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
 
   // ---------------------------------------------------------------- rock outcrops: along the edges and on the ridges
   {
-    const variants = [0, 1, 2].map((v) => rockGeometry(T.course.seed + v * 31, theme));
-    const lists: { s: number; m: THREE.Matrix4 }[][] = [[], [], []];
+    // five kinds of broken stone, each in a detailed and a light version, and loose scree round the big ones
+    const V = ROCK_KINDS;
+    const lists: { s: number; m: THREE.Matrix4 }[][] = Array.from({ length: V }, () => []);
+    const scree: { s: number; m: THREE.Matrix4 }[] = [];
     const o = new THREE.Object3D();
     const place = (s: number, x: number, sc: number, sink: number) => {
       T.world(s, x, terrainY(T, s, x) - sc * sink, tmp);
       o.position.set(tmp.x, tmp.y, tmp.z);
-      o.rotation.set((R() - 0.5) * 0.4, R() * 6.28, (R() - 0.5) * 0.4);
-      o.scale.set(sc * (0.8 + R() * 0.6), sc * (0.5 + R() * 0.5), sc * (0.8 + R() * 0.6));
+      o.rotation.set((R() - 0.5) * 0.3, R() * 6.28, (R() - 0.5) * 0.3);
+      o.scale.set(sc * (0.8 + R() * 0.5), sc * (0.7 + R() * 0.5), sc * (0.8 + R() * 0.5));
       o.updateMatrix();
-      lists[Math.floor(R() * 3)].push({ s, m: o.matrix.clone() });
+      lists[Math.floor(R() * V)].push({ s, m: o.matrix.clone() });
+      // broken pieces lying round it, more round the big ones
+      const n = Math.floor(sc * 2.2 * visuals.preset.scenery);
+      for (let k = 0; k < n; k++) {
+        const a = R() * 6.28;
+        const d = sc * (1.1 + R() * 1.6);
+        const ps = s + Math.sin(a) * d;
+        const px = x + Math.cos(a) * d;
+        const ss = sc * (0.07 + R() * R() * 0.25);
+        T.world(ps, px, terrainY(T, ps, px) - ss * 0.35, tmp);
+        o.position.set(tmp.x, tmp.y, tmp.z);
+        o.rotation.set(R() * 6.28, R() * 6.28, R() * 6.28);
+        o.scale.set(ss, ss * (0.5 + R() * 0.4), ss * (0.7 + R() * 0.5));
+        o.updateMatrix();
+        scree.push({ s: ps, m: o.matrix.clone() });
+      }
     };
     for (let s = 0; s < T.length + 60; s += 9) {
       const w = T.wAt(s);
@@ -641,11 +712,12 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
         if (R() < 0.5) place(s + R() * 8, c + (R() - 0.5) * I * 0.6, 2 + R() * 3, 0.25);
       }
     }
-    // they take shadows but do not cast them
-    const rockMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 });
-    // photo rock on the sides; the snow lying on top stays clean
-    if (theme.decor !== 'ice') rockify(rockMat, 2.6, 'smoothstep(0.85, 0.5, normalize(vRockN).y)');
-    variants.forEach((g, v) => instanced(g, rockMat, lists[v], true));
+    const rockMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
+    // photo rock on the broken faces; the snow lying on top stays clean
+    if (theme.decor !== 'ice') rockify(rockMat, 2.6, 'smoothstep(0.82, 0.55, normalize(vRockN).y)');
+    const shadows = visuals.preset.shadowMap > 0 && visuals.quality !== 'low';
+    for (let v = 0; v < V; v++) if (lists[v].length) instancedLOD(rockGeometry(T.course.seed + v * 31, theme, 4, v), rockGeometry(T.course.seed + v * 31, theme, 2, v), rockMat, lists[v], shadows);
+    if (scree.length) instanced(rockGeometry(T.course.seed + 999, theme, 1, 3), rockMat, scree, true);
   }
 
   // ---------------------------------------------------------------- banner flags on tall poles along the course
@@ -794,26 +866,8 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
     skyGroup.add(burst);
     animated.push((t) => (burst.rotation.z = t * 0.05));
   }
-  // clouds: soft drifting puffs around the horizon
-  {
-    const tex = cloudTexture();
-    const tint = theme.cloud ?? (theme.decor === 'lava' ? 0xffb08a : theme.decor === 'ice' ? 0x56679e : 0xffffff);
-    const clouds: THREE.Sprite[] = [];
-    for (let i = 0; i < 34; i++) {
-      const a = R() * Math.PI * 2;
-      const el = 0.08 + R() * 0.32;
-      const m = new THREE.SpriteMaterial({ map: tex, color: tint, transparent: true, opacity: (theme.decor === 'ice' ? 0.35 : 0.8) * (0.6 + R() * 0.4), depthWrite: false, fog: false });
-      const sp = new THREE.Sprite(m);
-      const d = 1350;
-      sp.position.set(Math.sin(a) * d * Math.cos(el), Math.sin(el) * d, Math.cos(a) * d * Math.cos(el));
-      const sc = 380 + R() * 620;
-      sp.scale.set(sc * 1.8, sc * 0.7, 1);
-      sp.renderOrder = -9;
-      skyGroup.add(sp);
-      clouds.push(sp);
-    }
-    animated.push((t) => clouds.forEach((c, i) => (c.material.rotation = Math.sin(t * 0.02 + i) * 0.02)));
-  }
+  // the clouds are drawn by the sky itself (atmosphere.ts) and drift with time
+  animated.push((t) => ((sky.material as THREE.ShaderMaterial).uniforms.uT.value = t));
   if (theme.stars) {
     const sp: number[] = [];
     for (let i = 0; i < 900; i++) {
@@ -847,24 +901,6 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
 }
 
 let pineGeo: THREE.BufferGeometry | null = null;
-function pineGeometry(): THREE.BufferGeometry {
-  if (pineGeo) return pineGeo;
-  const parts: THREE.BufferGeometry[] = [];
-  const trunk = new THREE.CylinderGeometry(0.25, 0.35, 1.6, 5).translate(0, 0.8, 0);
-  paint(trunk, 0x5b3a24);
-  parts.push(trunk);
-  const greens = [0x1f5a3a, 0x24704a, 0x2d8556];
-  for (let i = 0; i < 3; i++) {
-    const c = new THREE.ConeGeometry(2.4 - i * 0.6, 2.6, 7).translate(0, 2.2 + i * 1.5, 0);
-    paint(c, greens[i]);
-    parts.push(c);
-    const cap = new THREE.ConeGeometry(1.3 - i * 0.35, 0.8, 7).translate(0, 3.2 + i * 1.5, 0);
-    paint(cap, 0xf4f8ff);
-    parts.push(cap);
-  }
-  pineGeo = merge(parts);
-  return pineGeo;
-}
 function spireGeometry(): THREE.BufferGeometry {
   const a = new THREE.ConeGeometry(1.6, 6, 5).translate(0, 3, 0);
   paint(a, 0x2a1a1c);
@@ -874,6 +910,39 @@ function spireGeometry(): THREE.BufferGeometry {
   paint(c, 0xff5a1a);
   return merge([a, b, c]);
 }
+/** a knotted net: square-ish mesh of thin cord, a few cells per tile */
+let netTex: THREE.CanvasTexture | null = null;
+function netTexture(): THREE.CanvasTexture {
+  if (netTex) return netTex;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 128;
+  const g = cv.getContext('2d')!;
+  g.clearRect(0, 0, 128, 128);
+  g.strokeStyle = '#ffffff';
+  g.lineWidth = 3;
+  const N = 6;
+  // diagonal cords, as a net hangs
+  for (let i = -N; i <= N * 2; i++) {
+    const o = (i * 128) / N;
+    g.beginPath();
+    g.moveTo(o, 0);
+    g.lineTo(o + 128, 128);
+    g.moveTo(o, 128);
+    g.lineTo(o + 128, 0);
+    g.stroke();
+  }
+  // knots
+  g.fillStyle = '#ffffff';
+  for (let i = 0; i <= N * 2; i++) for (let j = 0; j <= N * 2; j++) if ((i + j) % 2 === 0) g.fillRect((i * 64) / N - 2.5, (j * 64) / N - 2.5, 5, 5);
+  const t = new THREE.CanvasTexture(cv);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = 8;
+  t.colorSpace = THREE.SRGBColorSpace;
+  // (white cord, coloured by the material; the canvas is transparent between cords)
+  netTex = t;
+  return t;
+}
+
 function paint(g: THREE.BufferGeometry, color: number): void {
   C.set(color);
   const n = g.attributes.position.count;
@@ -1016,6 +1085,8 @@ function snowMaterial(sand: boolean): THREE.MeshStandardMaterial {
     normalMap: sand ? snowNormal() : tex('snow_normal'),
     normalScale: new THREE.Vector2(sand ? 0.45 : 0.75, sand ? 0.45 : 0.75),
   });
+  // (fresh snow reflects about nine tenths of the light: kept just under white so its shading never burns out)
+  if (!sand) m.color.setRGB(0.88, 0.9, 0.93);
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uSparkle = { value: sand ? 0 : 1 };
     sh.uniforms.uSunView = SNOW_U.uSunView;
@@ -1122,8 +1193,9 @@ function mountainRange(T: Track, theme: Theme, cx: number, cz: number, reach: nu
   const tall = hi - floor + 900;
   const r0 = reach + 950;
   const r1 = r0 + 3600;
-  const A = 240;
-  const RN = 34;
+  const lowQ = visuals.quality === 'low';
+  const A = lowQ ? 480 : 960;
+  const RN = lowQ ? 48 : 96;
   const seed = (T.course.seed % 97) * 3.1;
   const pos: number[] = [];
   const hgt: number[] = [];
@@ -1138,9 +1210,14 @@ function mountainRange(T: Track, theme: Theme, cx: number, cz: number, reach: nu
       const z = cz + Math.cos(a) * r;
       // rising out of the valley, full height a little way in, settling lower at the very back
       const env = Math.min(1, f * 5) * (1 - Math.max(0, f - 0.75) * 1.6);
-      const crest = Math.pow(ridged(x * 0.00042 + seed, z * 0.00042 - seed, 6), 1.6);
-      const bulk = 0.5 + 0.5 * fbm(x * 0.00018 - seed, z * 0.00018 + seed, 3);
-      const h = (crest * 0.75 + bulk * 0.35) * tall * env + fbm(x * 0.004, z * 0.004, 3) * 25 * env;
+      // the ranges' bones (ridged: sharp crests, deep gullies), warped so they wander, then smaller ridges, buttresses
+      // and gullies down their faces, as water and ice carve real mountains
+      const wx = x + fbm(x * 0.0007 + 3, z * 0.0007, 3) * 500;
+      const wz = z + fbm(x * 0.0007, z * 0.0007 - 5, 3) * 500;
+      const crest = Math.pow(ridged(wx * 0.00034 + seed, wz * 0.00034 - seed, 7), 1.35);
+      const bulk = 0.5 + 0.5 * fbm(x * 0.00016 - seed, z * 0.00016 + seed, 3);
+      const gullies = Math.pow(ridged(wx * 0.0016 - seed, wz * 0.0016 + seed, 4), 2) * crest;
+      const h = (crest * 0.6 + bulk * 0.42 + gullies * 0.07) * tall * 0.85 * env + fbm(x * 0.006, z * 0.006, 4) * 22 * env;
       pos.push(x, floor + h, z);
       hgt.push(h / tall);
       far.push(f);
@@ -1161,7 +1238,7 @@ function mountainRange(T: Track, theme: Theme, cx: number, cz: number, reach: nu
   geo.computeVertexNormals();
   const nrm = geo.attributes.normal;
   const snowC = new THREE.Color(theme.snow);
-  const rockC = new THREE.Color(theme.rock ?? (theme.decor === 'lava' ? 0x3a2228 : theme.decor === 'ice' ? 0x2a3866 : 0x4f565f));
+  const rockC = new THREE.Color(theme.rock ?? (theme.decor === 'lava' ? 0x3a2228 : theme.decor === 'ice' ? 0x2a3866 : 0x55504c));
   const forestC = new THREE.Color(theme.decor === 'pines' || theme.decor === 'anime' || theme.decor === 'food' ? 0x22352d : theme.decor === 'lava' ? 0x2b1d1d : 0x31405e);
   const air = new THREE.Color(theme.fog);
   const cols: number[] = [];
@@ -1171,7 +1248,7 @@ function mountainRange(T: Track, theme: Theme, cx: number, cz: number, reach: nu
     const n = fbm(pos[v * 3] * 0.003, pos[v * 3 + 2] * 0.003, 3);
     // snow: everywhere above the snow line that is not too steep; below it, only on the flattest ground
     const line = 0.32 + n * 0.08;
-    const lie = up > 0.72 - Math.min(0.25, (h - line) * 0.8) ? 1 : 0;
+    const lie = Math.max(0, Math.min(1, (up - (0.7 - Math.min(0.25, (h - line) * 0.8))) / 0.08 + n * 0.5));
     const snowy = h > line ? lie : Math.max(0, lie * (h - 0.12) / 0.2);
     C.copy(rockC).multiplyScalar(0.85 + n * 0.25);
     // the forest band on the lower slopes
@@ -1188,55 +1265,6 @@ function mountainRange(T: Track, theme: Theme, cx: number, cz: number, reach: nu
   const m = new THREE.Mesh(geo, mm);
   m.frustumCulled = false;
   return m;
-}
-
-/**
- * A boulder: broken stone rather than a ball. A sphere pushed about by layered noise, flattened (rocks settle), with
- * angular faces; colour from layered bands, darker patches and the odd lighter flake, and snow lying on whatever faces
- * up.
- */
-function rockGeometry(seed: number, theme: Theme): THREE.BufferGeometry {
-  const R = rng(seed);
-  // (welded, so the stone is smooth-shaded and its bumps stay joined; the photo's bumps add the fine cracks)
-  const base = new THREE.IcosahedronGeometry(1, 4);
-  base.deleteAttribute('normal');
-  base.deleteAttribute('uv');
-  const g = mergeVertices(base);
-  const p = g.attributes.position;
-  const o = [R() * 50, R() * 50, R() * 50];
-  // displace each corner the same way wherever it appears (the faces stay joined)
-  const bump = (x: number, y: number, z: number) => 1 + fbm(x * 1.1 + o[0], y * 1.1 + z * 0.8 + o[1], 4) * 0.42 + fbm(z * 2.3 + o[2], x * 2.3 - y, 2) * 0.12;
-  for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i);
-    const y = p.getY(i);
-    const z = p.getZ(i);
-    const k = bump(x, y, z);
-    // flatter on top and squarer at the base, like a stone that has sat there a long time
-    p.setXYZ(i, x * k * 1.08, y * k * (y > 0 ? 0.72 : 0.9), z * k);
-  }
-  g.computeVertexNormals();
-  const nrm = g.attributes.normal;
-  const rockC = new THREE.Color(theme.rock ?? (theme.decor === 'lava' ? 0x2e2022 : theme.decor === 'ice' ? 0x37476e : 0x66605a));
-  const darkC = rockC.clone().multiplyScalar(0.55);
-  const lightC = rockC.clone().lerp(new THREE.Color(0xd8d2c8), 0.35);
-  const snowC = new THREE.Color(theme.snow);
-  const cols: number[] = [];
-  for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i);
-    const y = p.getY(i);
-    const z = p.getZ(i);
-    const up = nrm.getY(i);
-    // the stone's layers, broken up
-    const band = Math.sin(y * 9 + fbm(x * 2 + o[0], z * 2, 2) * 3);
-    C.copy(rockC).lerp(band > 0 ? lightC : darkC, Math.abs(band) * 0.35);
-    const patch = fbm(x * 3 + o[1], z * 3 + y * 2, 2);
-    if (patch > 0.25) C.lerp(darkC, Math.min(1, (patch - 0.25) * 2.5) * 0.6);
-    // snow on what faces the sky
-    if (up > 0.72) C.lerp(snowC, Math.min(1, (up - 0.72) * 4.5));
-    cols.push(C.r, C.g, C.b);
-  }
-  g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
-  return g;
 }
 
 /**
