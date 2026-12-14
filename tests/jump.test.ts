@@ -2,7 +2,7 @@
 // takes the crouch away (no hopping again until you wind up again).
 import { describe, expect, it } from 'vitest';
 import { COURSES } from '../src/data/courses';
-import { Sim, noInput, type Input } from '../src/game/sim';
+import { SPIN_WAY, Sim, noInput, type Input } from '../src/game/sim';
 
 const DT = 1 / 60;
 
@@ -110,7 +110,8 @@ describe('stick flicks in the air', () => {
   it('adds a quick quarter turn when no clean finish is close', () => {
     const { sim, r } = airborne();
     r.spin = 0.2;
-    step(sim, { flickX: 1 }, 1);
+    // (the stick's way round is SPIN_WAY: this flick turns the spin forward)
+    step(sim, { flickX: SPIN_WAY }, 1);
     step(sim, {}, 20);
     expect(r.spin).toBeGreaterThan(0.2 + Math.PI / 2 - 0.05);
   });

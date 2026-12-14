@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { COURSES } from '../src/data/courses';
 import { gearFor } from '../src/data/gear';
 import { RIDERS, UBER_BITS } from '../src/data/riders';
-import { Sim, noInput, type Input, type RState } from '../src/game/sim';
+import { SPIN_WAY, Sim, noInput, type Input, type RState } from '../src/game/sim';
 
 const balanceSteer = (r: RState) => Math.max(-1, Math.min(1, -(r.bal * 2.5 + r.balV * 0.9)));
 
@@ -59,8 +59,8 @@ describe('rails', () => {
     return { ...o, rl };
   };
   for (const [name, inp, chamber, dir] of [
-    ['spin right', { steer: 1 }, 1, 1],
-    ['spin left', { steer: -1 }, 1, -1],
+    ['spin (stick right)', { steer: 1 }, 1, SPIN_WAY],
+    ['spin (stick left)', { steer: -1 }, 1, -SPIN_WAY],
     ['back flip', { up: -1 }, 2, -1],
     ['front flip', { up: 1 }, 2, 1],
   ] as const)

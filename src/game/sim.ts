@@ -33,6 +33,12 @@ export interface Input {
   flickX?: number;
   flickY?: number;
 }
+/**
+ * Which way a spin turns for the stick: -1 (owner's choice) turns the rider the other way from before for the same
+ * left or right. Held spins, chambered spins (off jumps and rails) and flicks all follow it.
+ */
+export const SPIN_WAY = -1;
+
 export const noInput = (): Input => ({ steer: 0, up: 0, jump: false, grabs: 0, boost: false, item: false, shove: false, flickX: 0, flickY: 0 });
 
 export type ItemKind = 'snowball' | 'mine' | 'avalanche' | 'yeti' | 'rocket' | 'shield' | 'blizzard' | 'rampage' | 'comet' | 'penguins' | 'moon' | 'portal' | 'decoy' | 'magnet';
@@ -833,7 +839,7 @@ export class Sim {
         r.flipV = r.chDir * rates.flip;
       } else {
         r.chamber = 1;
-        r.chDir = Math.sign(r.chSpin);
+        r.chDir = SPIN_WAY * Math.sign(r.chSpin);
         r.spinV = r.chDir * rates.spin;
       }
     }
@@ -947,7 +953,7 @@ export class Sim {
       r.twist += ((r.chamber === 2 ? inp.steer * 0.55 : 0) - r.twist) * Math.min(1, dt * 6);
       // spins: hold left/right; let go and it finishes to the next half turn
       if (spinRate > 0 && Math.abs(inp.steer) > 0.3 && !r.flickSpin && !inp.flickX) {
-        r.spinV = Math.sign(inp.steer) * spinRate;
+        r.spinV = SPIN_WAY * Math.sign(inp.steer) * spinRate;
         r.spinHeld = true;
       } else if (r.spinHeld) {
         r.spinHeld = false;
@@ -979,7 +985,7 @@ export class Sim {
         } else r.flip = next;
       }
       // a flick of the stick: a quick quarter turn, or straight onto the next clean landing when that is closer
-      if (inp.flickX) this.flick(r, 'spin', inp.flickX);
+      if (inp.flickX) this.flick(r, 'spin', SPIN_WAY * inp.flickX);
       if (inp.flickY) this.flick(r, 'flip', inp.flickY);
       const fr = 11 * dt;
       if (r.flickSpin) {
