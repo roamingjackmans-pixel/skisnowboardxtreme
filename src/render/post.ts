@@ -119,9 +119,8 @@ export class PostFX {
   }
 
   /** draw a frame; speed in m/s, impact 0-1 */
-  draw(dt: number, speed: number, impact: number, camera: THREE.Camera): void {
+  draw(dt: number, speed: number, impact: number): void {
     const V = visuals;
-    void camera;
     this.bloom.intensity = V.bloom.on ? V.bloom.strength : 0;
     this.bloom.luminanceMaterial.threshold = V.bloom.threshold;
     this.bloom.luminanceMaterial.smoothing = V.bloom.smoothing;

@@ -733,9 +733,15 @@ export class View {
   private draw(dt: number): void {
     const t0 = performance.now();
     this.renderer.toneMappingExposure = visuals.exposure;
-    this.renderer.render(this.scene, this.camera);
+    if (this.post) {
+      const r = this.sim && !this.showroom ? this.sim.riders[this.follow] : null;
+      this.post.draw(dt, r && !this.attract ? r.v : 0, this.impact);
+    } else this.renderer.render(this.scene, this.camera);
     this.drawMs = performance.now() - t0;
   }
+
+  /** 0-1: the flash of a big landing or a wipeout (drawn by the post-processing chain) */
+  impact = 0;
 
   private drawProjectiles(sim: Sim): void {
     const T = sim.track;

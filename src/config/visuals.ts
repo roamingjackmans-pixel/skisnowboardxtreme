@@ -54,7 +54,7 @@ export const visuals = {
 
   // ---------------------------------------------------------------- light
   /** overall brightness (tone-mapping exposure) */
-  exposure: 1.08,
+  exposure: 1.0,
   /** the sun's strength */
   sun: 3.0,
   /** sky light from above / snow light from below */
@@ -73,12 +73,12 @@ export const visuals = {
   sunGlow: 1,
 
   // ---------------------------------------------------------------- post-processing (Medium and High)
-  bloom: { on: true, strength: 0.55, threshold: 0.86, smoothing: 0.25, radius: 0.7 },
+  bloom: { on: true, strength: 0.38, threshold: 1.05, smoothing: 0.3, radius: 0.65 },
   ao: { radius: 2.2, intensity: 2.2, falloff: 1.2 },
   grade: {
     on: true,
     /** contrast lift (1 = none) */
-    contrast: 1.08,
+    contrast: 1.12,
     /** colour saturation (1 = none) */
     saturation: 1.1,
     /** added to the shadows (cool) and the highlights (warm) */
