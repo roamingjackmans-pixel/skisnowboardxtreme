@@ -1294,5 +1294,5 @@ function forest(
   const snowy = theme.snowfall > 0 ? 1 : 0.5;
   const mat = treeMaterial();
   const shadows = visuals.preset.shadowMap > 0 && visuals.quality !== 'low';
-  for (let v = 0; v < V; v++) if (lists[v].length) instancedLOD(spruceGeometry(T.course.seed * 17 + v * 101, 1, snowy), spruceGeometry(T.course.seed * 17 + v * 101, 0.45, snowy), mat, lists[v], shadows);
+  for (let v = 0; v < V; v++) if (lists[v].length) instancedLOD(spruceGeometry(T.course.seed * 17 + v * 101, 1, snowy), spruceGeometry(T.course.seed * 17 + v * 101, 0.35, snowy), mat, lists[v], shadows);
 }
