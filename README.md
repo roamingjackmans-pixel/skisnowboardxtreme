@@ -51,3 +51,18 @@ Code map: `src/data` (riders, gear, courses, trick catalogue), `src/game` (track
 `src/main.ts` (screens and the loop), `src/audio.ts` (synth music and effects).
 
 Deploy: a push to `main` builds `site/` on the `ready` branch; the games repo publishes it at /games/SkiSnowboardXtreme/.
+
+## Tuning the look
+Every visual knob is in `src/config/visuals.ts`: exposure, sun and sky light, fog and valley haze, bloom, ambient
+occlusion, colour grade, vignette, speed blur, snow sparkle, carved tracks, spray, camera FOV and shake, slow motion.
+In `npm run dev` press **`** (backquote) for a live panel of the same knobs. Graphics presets (Low / Medium / High:
+resolution, shadows, post-processing, particles, scenery density) are picked by device and can be changed in Settings
+→ Graphics; `?gfx=low|medium|high` forces one. None of it touches physics, scoring, clocks or online play. **M**
+mutes the sound.
+
+What is drawn where: riders are one skinned body built from a smooth distance field (`render/skinBody.ts`) on the
+existing joints (`render/riderModel.ts`); boards and skis `render/gear.ts`; spruces from painted needle sprays
+`render/trees.ts`; fractured boulders `render/rocks.ts`; sky, clouds, haze and image lighting `render/atmosphere.ts`;
+snow, kickers, fence, mountains `render/world.ts`; tracks, spray and wind streaks `render/fx.ts`; post-processing
+`render/post.ts`. Asset sources and licences: `ASSETS.md`; what changed and why: `CHANGELOG_UPGRADE.md`;
+measurements: `docs/PERF.md`.

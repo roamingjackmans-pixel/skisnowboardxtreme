@@ -2,6 +2,7 @@
   "version": "0.0.1",
   "configurations": [
     { "name": "sx-server", "runtimeExecutable": "node", "runtimeArgs": ["C:/dev/Shoallhell/server/index.js"], "env": { "PORT": "3042", "DATA_DIR": "C:/dev/SSXSmash/.devdata" }, "port": 3042 },
-    { "name": "sx-dev", "runtimeExecutable": "npx", "runtimeArgs": ["vite"], "env": { "SHOALLHELL_SERVER": "http://localhost:3042" }, "port": 5192 }
+    { "name": "sx-dev", "runtimeExecutable": "npx", "runtimeArgs": ["vite"], "env": { "SHOALLHELL_SERVER": "http://localhost:3042" }, "port": 5192 },
+    { "name": "sx-preview", "runtimeExecutable": "npx", "runtimeArgs": ["vite", "preview", "--port", "5193", "--strictPort"], "port": 5193 }
   ]
 }
