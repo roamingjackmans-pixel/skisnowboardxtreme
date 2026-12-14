@@ -711,7 +711,7 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
       o.updateMatrix();
       lists[Math.floor(R() * V)].push({ s, m: o.matrix.clone() });
       // broken pieces lying round it, more round the big ones
-      const n = Math.floor(sc * 2.2 * visuals.preset.scenery);
+      const n = visuals.quality === 'low' ? 0 : Math.floor(sc * 2.2 * visuals.preset.scenery);
       for (let k = 0; k < n; k++) {
         const a = R() * 6.28;
         const d = sc * (1.1 + R() * 1.6);
@@ -739,7 +739,7 @@ export function buildWorld(T: Track, theme: Theme): WorldBits {
     // photo rock on the broken faces; the snow lying on top stays clean
     if (theme.decor !== 'ice') rockify(rockMat, 2.6, 'smoothstep(0.82, 0.55, normalize(vRockN).y)');
     const shadows = visuals.preset.shadowMap > 0 && visuals.quality !== 'low';
-    for (let v = 0; v < V; v++) if (lists[v].length) instancedLOD(rockGeometry(T.course.seed + v * 31, theme, 4, v), rockGeometry(T.course.seed + v * 31, theme, 2, v), rockMat, lists[v], shadows);
+    for (let v = 0; v < V; v++) if (lists[v].length) instancedLOD(rockGeometry(T.course.seed + v * 31, theme, visuals.quality === 'low' ? 3 : 4, v), rockGeometry(T.course.seed + v * 31, theme, 2, v), rockMat, lists[v], shadows);
     if (scree.length) instanced(rockGeometry(T.course.seed + 999, theme, 1, 3), rockMat, scree, true);
   }
 
@@ -1345,5 +1345,7 @@ function forest(
   const snowy = theme.snowfall > 0 ? 1 : 0.5;
   const mat = treeMaterial();
   const shadows = visuals.preset.shadowMap > 0 && visuals.quality !== 'low';
-  for (let v = 0; v < V; v++) if (lists[v].length) instancedLOD(spruceGeometry(T.course.seed * 17 + v * 101, 1, snowy), spruceGeometry(T.course.seed * 17 + v * 101, 0.35, snowy), mat, lists[v], shadows);
+  // (on Low, for phones, the near trees are a lighter build too)
+  const nearD = visuals.quality === 'low' ? 0.55 : 1;
+  for (let v = 0; v < V; v++) if (lists[v].length) instancedLOD(spruceGeometry(T.course.seed * 17 + v * 101, nearD, snowy), spruceGeometry(T.course.seed * 17 + v * 101, 0.35, snowy), mat, lists[v], shadows);
 }

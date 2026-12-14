@@ -1,6 +1,6 @@
 // Ski Snowboard Xtreme: screens, the World Circuit, Quick Race, Online, the Locker and the Trick Book, and the loop.
 import * as THREE from 'three';
-import { audioInit, playMusic, quietRide, rideSound, say, setVolumes, settings, sfx } from './audio';
+import { audioInit, playMusic, quietRide, rideSound, say, setVolumes, settings, sfx, toggleMute } from './audio';
 import { COURSES, courseById, type EventKind } from './data/courses';
 import { gearById, gearFor, GEAR, STAT_CAP } from './data/gear';
 import { RIDERS, riderById, shopUber, STAT_KEYS, STAT_NAMES, UBER_BUTTONS, UBER_TIERS, withUberOrder, type Stats } from './data/riders';
@@ -1587,7 +1587,9 @@ function frame(now: number): void {
         roarT = 0.85 + Math.random() * 0.3;
       }
       if (me && !R.ended) {
-        rideSound(me.v, me.grounded, me.lean, me.grind >= 0);
+        // (in deep snow off the groomed line it sounds softer)
+        const powder = Math.max(0, Math.min(1, (Math.abs(me.x) - sim.track.wAt(me.s) + 1.5) / 3));
+        rideSound(me.v, me.grounded, me.lean, me.grind >= 0, powder);
         hud.update(sim, R.me);
       }
       if (R.kind !== 'online' && !R.ended && me?.finished && R.endAt && sim.t > R.endAt) finishSingle();
@@ -1625,6 +1627,18 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && race && race.kind !== 'online' && !race.paused && !race.ended && !screenEl) pause();
 });
 window.addEventListener('keydown', () => audioInit(), { once: true });
+// M: sound off and on (not while typing a name or a code)
+window.addEventListener('keydown', (e) => {
+  const tag = (e.target as HTMLElement | null)?.tagName;
+  if (e.code !== 'KeyM' || e.repeat || tag === 'INPUT' || tag === 'TEXTAREA') return;
+  const off = toggleMute();
+  const t = document.createElement('div');
+  t.textContent = off ? 'SOUND OFF (M)' : 'SOUND ON (M)';
+  t.style.cssText = 'position:fixed;left:50%;top:14%;transform:translateX(-50%);z-index:99;font:italic 900 22px "Arial Black",Impact,sans-serif;color:#fff;text-shadow:0 2px 0 #000,0 0 10px #000a;pointer-events:none;transition:opacity .4s';
+  document.body.appendChild(t);
+  setTimeout(() => (t.style.opacity = '0'), 900);
+  setTimeout(() => t.remove(), 1400);
+});
 title();
 void restore().then(() => {
   drawTopRight();

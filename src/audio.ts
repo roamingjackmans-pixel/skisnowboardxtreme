@@ -20,7 +20,7 @@ export function audioInit(): void {
   if (!AC) return;
   ctx = new AC();
   master = ctx.createGain();
-  master.gain.value = 0.9;
+  master.gain.value = muted ? 0 : 0.9;
   const comp = ctx.createDynamicsCompressor();
   master.connect(comp).connect(ctx.destination);
   musicGain = ctx.createGain();
@@ -65,9 +65,42 @@ export function setVolumes(): void {
   sfxGain.gain.value = settings.sfx;
 }
 
-/** called every frame while riding */
-export function rideSound(speed: number, grounded: boolean, lean: number, grinding: boolean): void {
+/** sound off and on (the M key); remembered on this device */
+let muted = (() => {
+  try {
+    return localStorage.getItem('sx-muted') === '1';
+  } catch {
+    return false;
+  }
+})();
+export function toggleMute(): boolean {
+  muted = !muted;
+  try {
+    localStorage.setItem('sx-muted', muted ? '1' : '0');
+  } catch {
+    /* private mode */
+  }
+  if (ctx) master.gain.setTargetAtTime(muted ? 0 : 0.9, ctx.currentTime, 0.03);
+  return muted;
+}
+
+/**
+ * called every frame while riding. `powder` 0-1: groomed snow hisses and scrapes (and chatters over the corduroy at
+ * speed); off the groomed line in deep snow it is a softer, lower rush.
+ */
+export function rideSound(speed: number, grounded: boolean, lean: number, grinding: boolean, powder = 0): void {
   if (!ctx || !carve || !wind) return;
+  if (!grinding && grounded) {
+    const v0 = Math.min(1, speed / 35);
+    const t0 = ctx.currentTime;
+    const f = (600 + v0 * 1400 + Math.abs(lean) * 800) * (1 - powder * 0.55);
+    carve.filter.Q.setTargetAtTime(0.7 + (1 - powder) * Math.abs(lean) * 1.6, t0, 0.08);
+    carve.gain.gain.setTargetAtTime(v0 * (0.18 + Math.abs(lean) * 0.25) * (1 - powder * 0.35) * (1 + (1 - powder) * 0.18 * Math.sin(t0 * (20 + speed * 2.2))), t0, 0.05);
+    carve.filter.frequency.setTargetAtTime(f, t0, 0.05);
+    wind.gain.gain.setTargetAtTime(v0 * 0.08, t0, 0.1);
+    wind.filter.frequency.setTargetAtTime(250 + v0 * 900, t0, 0.1);
+    return;
+  }
   const t = ctx.currentTime;
   const v = Math.min(1, speed / 40);
   carve.gain.gain.setTargetAtTime(grounded ? v * (0.18 + Math.abs(lean) * 0.25) : 0, t, 0.05);
@@ -116,6 +149,11 @@ export const sfx = {
   land: (hard: number) => {
     noise(0.18 + hard * 0.2, 300 + hard * 200, 0.35 + hard * 0.4);
     tone(90, 0.15, 'sine', 0.3 * hard, 0.5);
+    // the body's thud into the snow, felt more than heard, on the harder landings
+    if (hard > 0.25) {
+      tone(70, 0.22, 'sine', 0.45 * hard, 0.45);
+      noise(0.1, 140, 0.5 * hard);
+    }
   },
   trick: (pts: number) => {
     const n = pts > 3000 ? 4 : pts > 1200 ? 3 : 2;

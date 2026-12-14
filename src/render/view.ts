@@ -677,11 +677,17 @@ export class View {
       // fading out over its last second
       let glowLeft = 0;
       let glowC = -1;
-      const on = POWER_GLOW.filter(([k]) => (r[k] as number) > 0);
-      if (on.length && r.crash <= 0) {
-        const [k, c] = on[Math.floor(this.t * 1.5) % on.length];
-        glowLeft = Math.min(1, r[k] as number);
-        glowC = c;
+      // (counted without building a list: this runs for every rider every frame)
+      let nOn = 0;
+      for (const [k] of POWER_GLOW) if ((r[k] as number) > 0) nOn++;
+      if (nOn && r.crash <= 0) {
+        let pick = Math.floor(this.t * 1.5) % nOn;
+        for (const [k, c] of POWER_GLOW)
+          if ((r[k] as number) > 0 && pick-- === 0) {
+            glowLeft = Math.min(1, r[k] as number);
+            glowC = c;
+            break;
+          }
       }
       if (glowC >= 0) {
         const pulse = 0.8 + Math.sin(this.t * 7 + i) * 0.2;

@@ -622,7 +622,7 @@ export class RiderModel {
       const packM = smat(0x24262e, { rough: 0.7, key: 'pack' });
       const mats = { jacket: bm(jacketM, 1), upper: bm(upM, 0.8), fore: bm(foreM, 0.8), pelvis: bm(pantsM, 0.5), thigh: bm(thighM, 0.7), shin: bm(shinM, 1), glove: bm(darkM, 0.2), skin: bm(skinM, 0), gaiter: bm(accentM, 0.4), boot: bm(smat(0x1b1c22, { rough: 0.35, key: 'boot' }), 0), sole: bm(accentM, 0), pack: bm(packM, 0.15) };
       const joints = [this.hips, this.thighL, this.shinL, this.thighR, this.shinR, this.torso, this.armL, this.foreL, this.armR, this.foreR, this.head, this.hood ?? this.torso, this.footL, this.footR];
-      this.skin = buildSkin({ k, ski: this.ski, noHood: !!cd?.noHood, noPack: !!cd?.noPack, root: this.root, joints }, mats, visuals.quality === 'low' ? 0.021 : visuals.quality === 'medium' ? 0.016 : 0.0135, HEAD_SCALE);
+      this.skin = buildSkin({ k, ski: this.ski, noHood: !!cd?.noHood, noPack: !!cd?.noPack, root: this.root, joints }, mats, visuals.quality === 'low' ? 0.025 : visuals.quality === 'medium' ? 0.016 : 0.0135, HEAD_SCALE);
       this.root.traverse((o) => {
         if (o.userData.bodyPart) (o as THREE.Mesh).geometry = EMPTY;
       });
